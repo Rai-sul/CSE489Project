@@ -1,0 +1,65 @@
+============================================================
+           AI USAGE DECLARATION
+============================================================
+
+Name: MD. Raisul Islam Mahi
+Student ID: 22301052
+Assignment: Project milestone 2
+Date: 05.12.2026
+
+------------------------------------------------------------
+1. AI TOOLS USED (check all that apply)
+------------------------------------------------------------
+[ ] None
+[ ] ChatGPT
+[x] GitHub Copilot
+[ ] Google Gemini
+[ ] Claude
+[ ] Cursor
+[ ] Other: ________________
+
+------------------------------------------------------------
+2. PURPOSE OF AI USE (check all that apply)
+------------------------------------------------------------
+[x] Learning/understanding concepts
+[x] Debugging my code
+[ ] Generating code snippets
+[ ] Writing text content
+[ ] Design/styling ideas
+[ ] Image generation
+[x] Other: Optimizing critical logic
+
+------------------------------------------------------------
+3. DESCRIPTION OF AI USE
+------------------------------------------------------------
+I took the core architecture, implementation, and technical
+decision-making for this project. I used GitHub Copilot as a
+collaborative tool to debug edge cases, reason about ways to
+optimize critical logic, and clarify complex concepts. I
+reviewed and evaluated its suggestions and remain responsible
+for the code and design decisions in my submission.
+
+------------------------------------------------------------
+4. AI-ASSISTED SECTIONS
+------------------------------------------------------------
+Representative AI-assisted files/sections:
+
+File: Client/CarPoolApp/components/RideConfirmation.tsx    Section: Ride request confirmation and ride-type options
+
+File: Server\src\utils\h3.utils.ts                         Section: H3 indexing implementation and calculation
+
+File: Server/src/services/poolMatching.service.ts          Section: Pool matching eligibility and ranking logic
+
+------------------------------------------------------------
+5. DECLARATION
+------------------------------------------------------------
+I declare that:
+- This disclosure is complete and accurate
+- I understand all code in my submission
+- I can explain and modify my work if asked
+- I take full responsibility for my submission
+
+Signature: Raisul
+Date: 05.12.2026
+
+============================================================
