@@ -50,3 +50,7 @@ GoogleService-Info.plist
 
 # Supabase
 .supabase/
+
+.claude
+.github
+CLAUDE.md
