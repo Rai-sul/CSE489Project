@@ -1,0 +1,42 @@
+name: CarPoolApp CI Checks
+
+on:
+  pull_request:
+    branches: [master, develop]
+    paths:
+      - 'Client/CarPoolApp/**'
+      - '.github/workflows/expo-preview.yml'
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate CarPoolApp
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: Client/CarPoolApp
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: Client/CarPoolApp/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate Expo configuration
+        run: npx expo config --type public
+
+      - name: Check Expo dependencies and configuration
+        run: npx expo-doctor
