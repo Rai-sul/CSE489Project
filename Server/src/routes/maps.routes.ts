@@ -3,7 +3,7 @@ import { mapsController } from '../controllers/maps.controller';
 import { authenticate } from '../middleware/auth';
 import { mapsLimiter } from '../middleware/rateLimiter';
 
-// Place search for the rider app: the app never calls Google itself.
+// Place search for the rider app: OpenStreetMap lookup is server-side.
 const router = Router();
 
 router.use(authenticate, mapsLimiter);

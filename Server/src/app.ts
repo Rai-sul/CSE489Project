@@ -1,4 +1,4 @@
-import express, { Express } from 'express';
+import express, { Express, Request, Response } from 'express';
 import cors from 'cors';
 import morgan from 'morgan';
 import compression from 'compression';
@@ -12,6 +12,7 @@ import { inputSanitizer, stripNullBytes } from './middleware/inputSanitizer';
 import { logger } from './utils/logger';
 import { unifiedCacheService } from './services/unifiedCache.service';
 import { gracefulShutdownService } from './services/gracefulShutdown.service';
+import { advanceSchedulerService } from './services/advanceScheduler.service';
 import { lookupTimeService } from './services/lookupTime.service';
 import { config } from './config/env';
 
@@ -70,7 +71,12 @@ async function startServer() {
     logger.warn('Cache unavailable, running without cache:', error);
   }
 
-  // Restore active pool search timers after a process restart.
+  // Advance bookings are driven by a database sweep rather than in-process
+  // timers, so pending pools survive a restart.
+  advanceSchedulerService.start();
+  gracefulShutdownService.addCleanupHandler(async () => advanceSchedulerService.stop());
+
+  // Instant pools' lookup timers live in memory: pick up the ones a restart dropped.
   lookupTimeService.recoverTimers().catch((error) => logger.error('Lookup timer recovery failed:', error));
 
   const HOST = process.env.HOST || '0.0.0.0';
@@ -78,6 +84,7 @@ async function startServer() {
     logger.info(`Server running on ${HOST}:${PORT}`);
     logger.info(`Environment: ${process.env.NODE_ENV || 'development'}`);
     logger.info(`MVP Mode: ${config.mvpMode ? 'enabled' : 'disabled'}`);
+    logger.info(`Advance booking time unit: ${config.advanceBooking.unitSeconds === 1 ? 'seconds (test mode)' : 'minutes'}`);
     console.log(`Server is running on http://${HOST}:${PORT}`);
   });
 

@@ -52,9 +52,3 @@ export interface LegTable {
   distances: (number | null)[][];
 }
 
-/** One leg of a Google traffic check, in stop order. */
-export interface TrafficLeg {
-  durationSeconds: number;
-  staticDurationSeconds: number;
-  distanceMeters: number;
-}

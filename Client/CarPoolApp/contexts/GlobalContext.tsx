@@ -1,6 +1,6 @@
 import { createContext, useState, useContext, useEffect, useCallback } from 'react';
 import { useAuthContext } from './AuthContext';
-import { Pool as ApiPool } from '../types';
+import { Pool as ApiPool, PoolStatus, VehicleType, GenderPreference } from '../types';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { poolService } from '../services/pool.service';
 
@@ -14,10 +14,39 @@ export type UserProfile = {
   gender: 'male' | 'female';
   full_name?: string;
   phone?: string;
+  dateOfBirth?: string;
   id?: string;
 };
 
-export type Pool = ApiPool;
+// Extended Pool type for UI display (includes both API data and display helpers)
+export type Pool = ApiPool & {
+  // Display-friendly computed properties (optional, for UI convenience)
+  driverName?: string;
+  seatsLeft?: number;
+  savings?: number;
+  eta?: number;
+  walkDistance?: number;
+  rating?: number;
+  carModel?: string;
+  licensePlate?: string;
+  photo?: string;
+};
+
+// Helper function to create display-friendly pool from API pool
+export function toDisplayPool(apiPool: ApiPool): Pool {
+  return {
+    ...apiPool,
+    driverName: 'Driver',
+    seatsLeft: apiPool.max_passengers - apiPool.current_passengers,
+    savings: apiPool.fare_per_person ? Math.round(apiPool.fare_per_person * 0.3) : 0,
+    eta: 5, // Will be calculated from actual route
+    walkDistance: 0,
+    rating: apiPool.driver?.average_rating || 0,
+    carModel: apiPool.vehicles?.model || apiPool.vehicle_type,
+    licensePlate: apiPool.vehicles?.vehicle_number || '',
+    photo: apiPool.driver?.id?.charAt(0).toUpperCase() || 'D',
+  };
+}
 
 export type Destination = {
   name: string;
@@ -41,11 +70,14 @@ export type ActiveTripState = {
   destination: Destination | null;
   rideType: 'female-only' | 'regular' | null;
   createdAt: string;
+  status: 'searching' | 'waiting' | 'in_progress' | 'completed';
 };
 
 type GlobalContextType = {
   userProfile: UserProfile | null;
   setUserProfile: (profile: UserProfile | null) => void;
+  activeTab: string;
+  setActiveTab: (tab: string) => void;
   pickupLocation: Location | null;
   setPickupLocation: (location: Location | null) => void;
   selectedDestination: Destination | null;
@@ -56,13 +88,18 @@ type GlobalContextType = {
   setSelectedRideType: (rideType: 'female-only' | 'regular' | null) => void;
   // New: Active trip management
   activeTrip: ActiveTripState | null;
+  hasActiveTrip: boolean;
   startTrip: (pool: Pool, options?: { pickupLocation?: Location | null; destination?: Destination | null; rideType?: 'female-only' | 'regular' | null }) => void;
+  updateTripStatus: (status: ActiveTripState['status']) => void;
+  endTrip: () => void;
   cancelTrip: () => Promise<boolean>;
 };
 
 const GlobalContext = createContext<GlobalContextType>({
   userProfile: null,
   setUserProfile: () => { },
+  activeTab: 'home',
+  setActiveTab: () => { },
   pickupLocation: null,
   setPickupLocation: () => { },
   selectedDestination: null,
@@ -73,12 +110,16 @@ const GlobalContext = createContext<GlobalContextType>({
   setSelectedRideType: () => { },
   // New: Active trip defaults
   activeTrip: null,
+  hasActiveTrip: false,
   startTrip: () => { },
+  updateTripStatus: () => { },
+  endTrip: () => { },
   cancelTrip: async () => false,
 });
 
 export function GlobalProvider({ children }: { children: React.ReactNode }) {
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [activeTab, setActiveTab] = useState('home');
   const [pickupLocation, setPickupLocation] = useState<Location | null>(null);
   const [selectedDestination, setSelectedDestination] = useState<Destination | null>(null);
   const [selectedPool, setSelectedPool] = useState<Pool | null>(null);
@@ -94,7 +135,8 @@ export function GlobalProvider({ children }: { children: React.ReactNode }) {
       try {
         const stored = await AsyncStorage.getItem(ACTIVE_TRIP_STORAGE_KEY);
         if (stored) {
-          const trip = JSON.parse(stored) as ActiveTripState & { status?: string };
+          const trip = JSON.parse(stored) as ActiveTripState;
+          // Only restore if trip is not completed
           if (trip.status !== 'completed') {
             // Validate that the pool still exists in the database
             try {
@@ -211,6 +253,7 @@ export function GlobalProvider({ children }: { children: React.ReactNode }) {
       destination: resolvedDestination || null,
       rideType: resolvedRideType || null,
       createdAt: new Date().toISOString(),
+      status: 'waiting',
     };
 
     setActiveTrip(trip);
@@ -234,7 +277,34 @@ export function GlobalProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  // Leave the selected pool and clear its persisted state.
+  // Update trip status
+  const updateTripStatus = async (status: ActiveTripState['status']) => {
+    if (!activeTrip) return;
+
+    const updatedTrip = { ...activeTrip, status };
+    setActiveTrip(updatedTrip);
+
+    try {
+      await AsyncStorage.setItem(ACTIVE_TRIP_STORAGE_KEY, JSON.stringify(updatedTrip));
+    } catch (err) {
+      console.warn('[GlobalContext] Failed to update trip status:', err);
+    }
+  };
+
+  // End/clear the current trip
+  const endTrip = async () => {
+    setActiveTrip(null);
+    setSelectedPool(null);
+
+    try {
+      await AsyncStorage.removeItem(ACTIVE_TRIP_STORAGE_KEY);
+      console.log('[GlobalContext] Active trip cleared');
+    } catch (err) {
+      console.warn('[GlobalContext] Failed to clear active trip:', err);
+    }
+  };
+
+  // Cancel trip and leave pool - removes user from pool in database
   const cancelTrip = useCallback(async (): Promise<boolean> => {
     if (!activeTrip) return false;
 
@@ -275,10 +345,15 @@ export function GlobalProvider({ children }: { children: React.ReactNode }) {
     }
   }, [activeTrip]);
 
+  // Computed: whether there's an active trip
+  const hasActiveTrip = activeTrip !== null && activeTrip.status !== 'completed';
+
   return (
     <GlobalContext.Provider value={{
       userProfile,
       setUserProfile,
+      activeTab,
+      setActiveTab,
       pickupLocation,
       setPickupLocation,
       selectedDestination,
@@ -287,8 +362,12 @@ export function GlobalProvider({ children }: { children: React.ReactNode }) {
       setSelectedPool,
       selectedRideType,
       setSelectedRideType,
+      // New: Active trip
       activeTrip,
+      hasActiveTrip,
       startTrip,
+      updateTripStatus,
+      endTrip,
       cancelTrip,
     }}>
       {children}

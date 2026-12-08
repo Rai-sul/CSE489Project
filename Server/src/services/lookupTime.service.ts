@@ -1,6 +1,7 @@
 import { supabaseAdmin } from '../config/supabase';
 import { PoolStatus, RideStatus } from '../types';
 import { logger } from '../utils/logger';
+import { config } from '../config/env';
 
 // Timer configuration - single source of truth
 const INITIAL_SEARCH_MS = 30000; // 30 seconds initial search
@@ -153,7 +154,7 @@ export class LookupTimeService {
       } else {
         // Pool doesn't have enough passengers - cancel the pool
         logger.info(`[LookupTime] Pool ${poolId} has only ${pool.current_passengers} passenger(s) after extended search, cancelling`);
-        await this.cancelPool(poolId, pool.creator_user_id);
+        await this.cancelPool(poolId);
       }
     } catch (error) {
       logger.error(`[LookupTime] Error handling extended phase for pool ${poolId}:`, error);
@@ -202,7 +203,7 @@ export class LookupTimeService {
     }
   }
 
-  private async cancelPool(poolId: string, creatorUserId: string): Promise<void> {
+  private async cancelPool(poolId: string): Promise<void> {
     logger.info(`[LookupTime] Cancelling pool ${poolId} due to insufficient passengers`);
 
     const { data: members } = await supabaseAdmin
@@ -232,7 +233,7 @@ export class LookupTimeService {
 
     }
 
-    logger.info(`[LookupTime] Pool ${poolId} cancelled, ${members?.length || 0} rider(s) removed`);
+    logger.info(`[LookupTime] Pool ${poolId} cancelled`);
   }
 
   private async transitionToWaitingForDriver(poolId: string): Promise<void> {
@@ -246,6 +247,7 @@ export class LookupTimeService {
       })
       .eq('id', poolId);
 
+    // The pool is confirmed, so every ride in it is now waiting on a driver.
     await supabaseAdmin
       .from('rides')
       .update({
@@ -254,7 +256,7 @@ export class LookupTimeService {
       })
       .eq('pool_id', poolId);
 
-    logger.info(`[LookupTime] Pool ${poolId} transitioned to WAITING_FOR_DRIVER`);
+    logger.info(`[LookupTime] Pool ${poolId} transitioned to driver search`);
   }
 
   /**
@@ -346,6 +348,7 @@ export class LookupTimeService {
       .from('pools')
       .select('id, current_passengers, creator_user_id, created_at')
       .eq('status', 'WAITING_FOR_RIDERS')
+      .eq('is_advance', false)
       .is('deleted_at', null);
 
     if (error) {
@@ -363,11 +366,11 @@ export class LookupTimeService {
         } else if (age > TOTAL_SEARCH_MS + STALE_POOL_MS) {
           // Stranded by an older restart: its riders have long moved on, so it
           // is closed without notifying them or offering it to drivers.
-          await this.cancelPool(pool.id, pool.creator_user_id);
+          await this.cancelPool(pool.id);
         } else if (pool.current_passengers >= MIN_PASSENGERS_TO_START) {
           await this.transitionToWaitingForDriver(pool.id);
         } else {
-          await this.cancelPool(pool.id, pool.creator_user_id);
+          await this.cancelPool(pool.id);
         }
         handled += 1;
       } catch (poolError) {

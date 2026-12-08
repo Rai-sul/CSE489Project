@@ -1,12 +1,16 @@
 import { useRouter } from 'expo-router';
-import PoolWaitingScreen from '../components/PoolWaitingScreen';
+import SearchingDriver from '../components/SearchingDriver';
 
 export default function SearchingScreen() {
   const router = useRouter();
   
   const handleCancel = () => {
-    router.replace('/home');
+    router.back();
   };
 
-  return <PoolWaitingScreen onCancel={handleCancel} />;
+  const handleDriverFound = () => {
+    router.replace('/trip-progress');
+  };
+  
+  return <SearchingDriver onCancel={handleCancel} onDriverFound={handleDriverFound} />;
 }

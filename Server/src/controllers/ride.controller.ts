@@ -2,9 +2,12 @@ import { Response, NextFunction } from 'express';
 import { AuthRequest } from '../middleware/auth';
 import { supabaseAdmin } from '../config/supabase';
 import { geolocationService } from '../services/geolocation.service';
-import { CreateRideRequest, RideStatus } from '../types';
+import { rideEstimationService } from '../services/rideEstimation.service';
+import { CreateRideRequest, RideStatus, Location, VehicleType } from '../types';
 import { h3Utils } from '../utils/h3.utils';
 import { resolveGenderRestriction } from '../utils/genderRestriction';
+
+import { errorResponse, successResponse, unauthorizedResponse } from '../utils/response';
 
 export class RideController {
   async requestRide(req: AuthRequest, res: Response, next: NextFunction) {
@@ -66,6 +69,29 @@ export class RideController {
     }
   }
 
+  async getRideHistory(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user?.id;
+      if (!userId) {
+        return res.status(401).json({ error: 'Unauthorized' });
+      }
+
+      const { data: rides, error } = await supabaseAdmin
+        .from('rides')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false });
+
+      if (error) {
+        throw error;
+      }
+
+      res.json({ rides });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async cancelRide(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const userId = req.user?.id;
@@ -105,6 +131,85 @@ export class RideController {
       }
 
       res.json({ message: 'Ride cancelled successfully' });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Get ride estimate (ETA and fare) for pickup to destination
+   * Call this before confirming a ride to show the user estimated cost and time
+   */
+  async getRideEstimate(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user?.id;
+      if (!userId) {
+        return unauthorizedResponse(res, 'Authentication required');
+      }
+
+      const { pickup_lat, pickup_lng, dropoff_lat, dropoff_lng, vehicle_type, estimated_passengers } = req.query;
+
+      if (!pickup_lat || !pickup_lng || !dropoff_lat || !dropoff_lng || !vehicle_type) {
+        return errorResponse(res, 'MISSING_PARAMS', 'Missing required parameters: pickup_lat, pickup_lng, dropoff_lat, dropoff_lng, vehicle_type', 400);
+      }
+
+      const pickup: Location = {
+        latitude: parseFloat(pickup_lat as string),
+        longitude: parseFloat(pickup_lng as string),
+      };
+
+      const dropoff: Location = {
+        latitude: parseFloat(dropoff_lat as string),
+        longitude: parseFloat(dropoff_lng as string),
+      };
+
+      // Validate coordinates
+      const isPickupValid = await geolocationService.validateLocation(pickup);
+      const isDropoffValid = await geolocationService.validateLocation(dropoff);
+
+      if (!isPickupValid || !isDropoffValid) {
+        return errorResponse(res, 'INVALID_LOCATION', 'Invalid pickup or dropoff coordinates', 400);
+      }
+
+      // Get ride estimate with ETA and fare
+      const estimatedPassengersRaw = Number(estimated_passengers);
+      const estimatedPassengers = Number.isFinite(estimatedPassengersRaw)
+        ? Math.min(4, Math.max(1, Math.round(estimatedPassengersRaw)))
+        : 2;
+      const estimate = await rideEstimationService.getRideEstimate(
+        pickup,
+        dropoff,
+        vehicle_type as VehicleType,
+        estimatedPassengers
+      );
+
+      successResponse(res, {
+        estimate: {
+          distanceKm: estimate.distanceKm,
+          durationMinutes: estimate.durationMinutes,
+          durationInTraffic: estimate.durationInTraffic,
+          eta: `${estimate.durationInTraffic} min`,
+          etaWithoutTraffic: `${estimate.durationMinutes} min`,
+          fareEstimates: estimate.fareEstimates,
+          estimatedFare: estimate.estimatedFare,
+          estimatedSavings: estimate.estimatedSavings,
+          trafficLevel: estimate.trafficLevel,
+        },
+        // The name of the suggested roads only: the apps draw no route line.
+        route: estimate.route ? {
+          summary: estimate.route.summary,
+          selectedReason: estimate.selectedRouteReason,
+        } : null,
+        alternativeRoutes: estimate.alternativeRoutes.map(alt => ({
+          description: alt.description,
+          distanceKm: alt.distanceKm,
+          durationInTraffic: alt.durationInTraffic,
+          timeDifference: alt.timeDifference,
+          trafficLevel: alt.trafficLevel,
+        })),
+        message: `${estimate.durationInTraffic} min via ${estimate.route?.summary || 'best route'} • ৳${estimate.estimatedFare}/person`,
+        trafficInfo: 'Live traffic is unavailable; the estimate uses OpenStreetMap road data.',
+      });
     } catch (error) {
       next(error);
     }

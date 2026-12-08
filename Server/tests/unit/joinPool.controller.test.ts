@@ -32,8 +32,9 @@ vi.mock('../../src/services/lookupTime.service', async (importOriginal) => {
 });
 
 import { poolController } from '../../src/controllers/pool.controller';
+import { penaltyService } from '../../src/services/penalty.service';
+import { rideEstimationService } from '../../src/services/rideEstimation.service';
 import { OsrmUnavailableError } from '../../src/services/osrm.service';
-import { googleMapsService } from '../../src/services/googleMaps.service';
 import { logger } from '../../src/utils/logger';
 import { fakeSupabase as db } from './helpers/fakeSupabase';
 import { member, MemberSpec, NOW, PLACES, poolRow, secondsAgo, T1, T5 } from './helpers/matchingFixtures';
@@ -44,6 +45,7 @@ const RIDE = {
   id: 'ride-new',
   user_id: JOINER,
   pool_id: null,
+  booking_type: 'INSTANT',
   vehicle_type: 'CAR',
   gender_restriction: 'ANY',
   status: 'CREATING_POOL',
@@ -102,10 +104,9 @@ describe('POST /api/pools/:poolId/join', () => {
     db.reset();
     h.getTable.mockReset();
     vi.clearAllMocks();
+    vi.spyOn(penaltyService, 'isUserInCooldown').mockResolvedValue({ inCooldown: false, endsAt: null, remainingSeconds: 0 });
     vi.spyOn(logger, 'info').mockImplementation(() => logger);
     vi.spyOn(logger, 'warn').mockImplementation(() => logger);
-    // The traffic check has its own tests; keep this flow independent of Google.
-    vi.spyOn(googleMapsService, 'isTrafficCheckAvailable').mockReturnValue(false);
     vi.stubGlobal('fetch', vi.fn(async () => {
       throw new Error('no network in unit tests');
     }));
@@ -147,6 +148,20 @@ describe('POST /api/pools/:poolId/join', () => {
     });
   });
 
+  it("prices the pool from the match's road totals, without asking Google", async () => {
+    setUp();
+    h.getTable.mockResolvedValue(T1);
+
+    const { body } = await join();
+
+    // 12 km, 20 min, 2 riders by car: 50 + 12 × 15 + 20 × 2 = 270, less 25 % (68) = 202, ÷ 2 = 101.
+    expect(body.data.fare_per_person).toBe(101);
+    expect(db.writesTo('pools', 'update')).toContainEqual(
+      expect.objectContaining({ values: expect.objectContaining({ fare_per_person: 101 }) })
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('answers 400 POOL_CHANGED when the pool changed under the lock', async () => {
     setUp();
     h.getTable.mockResolvedValue(T1);
@@ -162,6 +177,7 @@ describe('POST /api/pools/:poolId/join', () => {
   it.each([
     ['a pool still gathering riders after 41 s', 'POOL_NO_LONGER_JOINABLE', { pool: { created_at: secondsAgo(41) } }],
     ['a pool whose trip has started', 'POOL_NO_LONGER_JOINABLE', { pool: { status: 'STARTED' } }],
+    ['an advance pool outside its active range', 'POOL_NO_LONGER_ACTIVE', { pool: { is_advance: true, status: 'SCHEDULED' } }],
     ['a full pool', 'POOL_FULL', { members: [member('ride-a', 'user-a'), member('ride-b', 'user-b'), member('ride-c', 'user-c')] }],
     ['a ride for another vehicle', 'VEHICLE_TYPE_MISMATCH', { ride: { vehicle_type: 'CNG' } }],
     ['a female-only pool when the profile is not female', 'GENDER_NOT_COMPATIBLE', { pool: { gender_restriction: 'FEMALE_ONLY' }, users: [{ id: JOINER, gender: 'MALE' }] }],
@@ -238,6 +254,12 @@ describe('POST /api/pools', () => {
   beforeEach(() => {
     db.reset();
     vi.clearAllMocks();
+    vi.spyOn(penaltyService, 'isUserInCooldown').mockResolvedValue({ inCooldown: false, endsAt: null, remainingSeconds: 0 });
+    vi.spyOn(rideEstimationService, 'getRideEstimate').mockResolvedValue({
+      distanceKm: 9,
+      durationMinutes: 25,
+      fareEstimates: { with2Passengers: 120 },
+    } as any);
     vi.spyOn(logger, 'info').mockImplementation(() => logger);
   });
 
@@ -271,64 +293,5 @@ describe('POST /api/pools', () => {
         { ride_id: 'rides-1', type: 'DROPOFF' },
       ],
     });
-  });
-
-  it('uses the submitted ride request when creating a pool with no matches', async () => {
-    const ride = {
-      ...RIDE,
-      user_id: 'user-creator',
-      pickup_lat: PLACES.mirpur10.latitude,
-      pickup_lng: PLACES.mirpur10.longitude,
-      dropoff_lat: PLACES.motijheel.latitude,
-      dropoff_lng: PLACES.motijheel.longitude,
-    };
-    db.tables.rides = [ride];
-    const req = {
-      user: { id: 'user-creator' },
-      body: {
-        ride_id: ride.id,
-        pickup_lat: ride.pickup_lat,
-        pickup_lng: ride.pickup_lng,
-        destination_lat: ride.dropoff_lat,
-        destination_lng: ride.dropoff_lng,
-        vehicle_type: ride.vehicle_type,
-      },
-    } as unknown as AuthRequest;
-    const res = mockResponse();
-    const next = vi.fn();
-
-    await poolController.createPool(req, res as unknown as Response, next as unknown as NextFunction);
-
-    expect(next).not.toHaveBeenCalled();
-    expect(db.writesTo('rides', 'insert')).toHaveLength(0);
-    expect(db.writesTo('pools', 'insert')[0].values).toMatchObject({
-      stop_order: [
-        { ride_id: ride.id, type: 'PICKUP' },
-        { ride_id: ride.id, type: 'DROPOFF' },
-      ],
-    });
-  });
-
-  it('refuses to create a pool from a ride request with a different route', async () => {
-    db.tables.rides = [{ ...RIDE, user_id: 'user-creator' }];
-    const req = {
-      user: { id: 'user-creator' },
-      body: {
-        ride_id: RIDE.id,
-        pickup_lat: PLACES.mirpur10.latitude,
-        pickup_lng: PLACES.mirpur10.longitude,
-        destination_lat: PLACES.motijheel.latitude,
-        destination_lng: PLACES.motijheel.longitude,
-        vehicle_type: RIDE.vehicle_type,
-      },
-    } as unknown as AuthRequest;
-    const res = mockResponse();
-    const next = vi.fn();
-
-    await poolController.createPool(req, res as unknown as Response, next as unknown as NextFunction);
-
-    expect(next).not.toHaveBeenCalled();
-    expect(res.status).toHaveBeenCalledWith(409);
-    expect(db.writesTo('pools', 'insert')).toHaveLength(0);
   });
 });

@@ -3,19 +3,35 @@ import * as ExpoLocation from 'expo-location';
 import type { Location } from '../contexts/GlobalContext';
 import { mapsService, type LatLng, type PlaceSuggestion } from '../services/maps.service';
 
-const MIN_QUERY_LENGTH = 3;
+const MIN_QUERY_LENGTH = 2;
 const DEBOUNCE_MS = 300;
 
 /**
- * Place search for the pickup and destination pickers through the server.
+ * Place search for the pickup and destination pickers. Everything goes
+ * through the server, which answers from recent trips first.
  */
-export function usePlaceSearch(near?: LatLng) {
+export function usePlaceSearch(isOpen: boolean, near?: LatLng) {
   const [query, setQuery] = useState('');
+  const [recentPlaces, setRecentPlaces] = useState<PlaceSuggestion[]>([]);
   const [results, setResults] = useState<PlaceSuggestion[]>([]);
   const [resultsFor, setResultsFor] = useState<string | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [limited, setLimited] = useState(false);
   const [searchFailed, setSearchFailed] = useState(false);
+
+  // Recent trips, shown before the rider types.
+  useEffect(() => {
+    if (!isOpen) return;
+    let isActive = true;
+    mapsService.suggestions('')
+      .then((result) => {
+        if (isActive) setRecentPlaces(result.suggestions);
+      })
+      .catch((error) => console.log('[PlaceSearch] Could not load recent trips:', error));
+    return () => {
+      isActive = false;
+    };
+  }, [isOpen]);
 
   const text = query.trim();
   const nearLat = near?.latitude;
@@ -65,6 +81,16 @@ export function usePlaceSearch(near?: LatLng) {
 
   /** The picked suggestion as a location, or null when its coordinates can't be had. */
   const resolve = async (suggestion: PlaceSuggestion): Promise<Location | null> => {
+    if (suggestion.latitude !== undefined && suggestion.longitude !== undefined) {
+      return {
+        name: suggestion.name,
+        address: suggestion.address,
+        latitude: suggestion.latitude,
+        longitude: suggestion.longitude,
+      };
+    }
+    if (!suggestion.placeId) return null;
+
     try {
       // The server fetches only the coordinates; name and address come from the suggestion.
       const location = await mapsService.placeLocation(suggestion.placeId);
@@ -92,6 +118,7 @@ export function usePlaceSearch(near?: LatLng) {
   return {
     query,
     setQuery,
+    recentPlaces,
     results,
     isSearching,
     // A search for the current text has finished (so "no results" is real).
@@ -104,11 +131,16 @@ export function usePlaceSearch(near?: LatLng) {
 }
 
 /** The rider's GPS position, with its address looked up once because they picked it. */
-export async function currentPlace(): Promise<Location | 'no-permission'> {
-  const { status } = await ExpoLocation.requestForegroundPermissionsAsync();
-  if (status !== 'granted') return 'no-permission';
+export async function currentPlace(): Promise<Location | 'no-permission' | 'unavailable'> {
+  let position: ExpoLocation.LocationObject;
+  try {
+    const { status } = await ExpoLocation.requestForegroundPermissionsAsync();
+    if (status !== 'granted') return 'no-permission';
+    position = await ExpoLocation.getCurrentPositionAsync({});
+  } catch {
+    return 'unavailable';
+  }
 
-  const position = await ExpoLocation.getCurrentPositionAsync({});
   const { latitude, longitude } = position.coords;
   const found = await mapsService.lookupAddress(latitude, longitude);
   return {

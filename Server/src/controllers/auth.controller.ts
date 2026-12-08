@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { createAuthClient, supabase, supabaseAdmin } from '../config/supabase';
 import { AuthRequest, bearerToken } from '../middleware/auth';
 import { conflictResponse, createdResponse, errorResponse, successResponse, unauthorizedResponse, validationErrorResponse } from '../utils/response';
+import { CONSTANTS } from '../config/constants';
+import { VehicleType } from '../types';
 import { logger } from '../utils/logger';
 
 const registerSchema = z.object({
@@ -19,7 +21,18 @@ const registerSchema = z.object({
   full_name: z.string().min(2, 'Full name must be at least 2 characters').max(100).optional(),
   gender: z.enum(['MALE', 'FEMALE', 'OTHER']),
   gender_preference: z.enum(['FEMALE_ONLY', 'ANY']).optional().default('ANY'),
-});
+  vehicle_type: z.enum(['CAR', 'CNG']).optional(),
+  vehicle_model: z.string().min(1).max(100).optional(),
+  vehicle_plate: z.string().min(1).max(20).optional(),
+  driving_license: z.string().min(1).max(50).optional(),
+}).refine(
+  (data) => {
+    const hasAny = data.vehicle_type || data.vehicle_plate || data.vehicle_model || data.driving_license;
+    if (!hasAny) return true;
+    return !!(data.vehicle_type && data.vehicle_plate && data.vehicle_model && data.driving_license);
+  },
+  { message: 'All vehicle fields (vehicle_type, vehicle_plate, vehicle_model, driving_license) are required when registering as a driver' }
+);
 
 const loginSchema = z.object({
   email: z.string().email('Invalid email format'),
@@ -57,7 +70,7 @@ class AuthController {
         return validationErrorResponse(res, 'Validation failed', { errors });
       }
 
-      const { email, password, phone, first_name, last_name, full_name, gender, gender_preference } =
+      const { email, password, phone, first_name, last_name, full_name, gender, gender_preference, vehicle_type, vehicle_model, vehicle_plate, driving_license } =
         validationResult.data;
 
       const computedFullName = full_name || `${first_name} ${last_name}`;
@@ -79,6 +92,7 @@ class AuthController {
           last_name: last_name,
           phone: phone || null,
           gender: gender,
+          driving_license: driving_license || null,
         },
       });
 
@@ -101,6 +115,8 @@ class AuthController {
         return errorResponse(res, 'AUTH_ERROR', 'Failed to create user', 500);
       }
 
+      const wantsDriver = !!(vehicle_type && vehicle_plate && vehicle_plate.trim().length > 0);
+
       const { error: profileError } = await supabaseAdmin.from('users').insert({
         id: authData.user.id,
         full_name: computedFullName,
@@ -108,6 +124,7 @@ class AuthController {
         phone_verified: false,
         gender: gender,
         gender_preference: gender_preference || 'ANY',
+        is_driver: false,
         average_rating: null,
         total_ratings: 0,
         total_rides: 0,
@@ -124,7 +141,53 @@ class AuthController {
         );
       }
 
-      const { data: signInData } = await createAuthClient().auth.signInWithPassword({
+      const { error: walletError } = await supabaseAdmin.from('wallets').insert({
+        user_id: authData.user.id,
+        balance: 0,
+        currency: 'BDT',
+      });
+
+      if (walletError) {
+        logger.warn('Wallet creation warning:', walletError);
+      }
+
+      let isDriver = false;
+      let vehicleRecord: { id: string; vehicle_type: string; vehicle_number: string } | null = null;
+
+      if (wantsDriver && vehicle_type && vehicle_plate) {
+        const maxPassengers = CONSTANTS.VEHICLE_CAPACITY[vehicle_type as VehicleType];
+        const { data: createdVehicle, error: vehicleError } = await supabaseAdmin
+          .from('vehicles')
+          .insert({
+            driver_id: authData.user.id,
+            vehicle_type: vehicle_type,
+            vehicle_number: vehicle_plate,
+            model: vehicle_model || null,
+            max_passengers: maxPassengers,
+            is_active: true,
+          })
+          .select('id, vehicle_type, vehicle_number')
+          .single();
+
+        if (vehicleError) {
+          logger.error(`Vehicle creation failed for user ${authData.user.id}: ${vehicleError.message}`);
+        } else {
+          vehicleRecord = createdVehicle;
+          const { error: driverUpdateError } = await supabaseAdmin
+            .from('users')
+            .update({ is_driver: true })
+            .eq('id', authData.user.id);
+
+          if (driverUpdateError) {
+            logger.error(`Failed to set is_driver for user ${authData.user.id}: ${driverUpdateError.message}`);
+          } else {
+            isDriver = true;
+            logger.info(`Driver registered: ${authData.user.id}, vehicle_type: ${vehicle_type}`);
+          }
+        }
+      }
+
+      const { data: signInData, error: signInError } = await createAuthClient().auth.signInWithPassword({
         email,
         password,
       });
@@ -141,7 +204,10 @@ class AuthController {
             full_name: computedFullName,
             gender: gender || null,
             gender_preference: gender_preference || 'ANY',
+            is_driver: isDriver,
+            vehicle_type: vehicle_type || null,
           },
+          vehicle: vehicleRecord,
           session: signInData?.session
             ? {
                 access_token: signInData.session.access_token,
@@ -191,6 +257,17 @@ class AuthController {
         .eq('id', data.user.id)
         .single();
 
+      let vehicle = null;
+      if (profile?.is_driver) {
+        const { data: vehicleData } = await supabaseAdmin
+          .from('vehicles')
+          .select('id, vehicle_type, vehicle_number, model, max_passengers')
+          .eq('driver_id', data.user.id)
+          .eq('is_active', true)
+          .single();
+        vehicle = vehicleData;
+      }
+
       logger.info(`User logged in: ${data.user.id}`);
 
       return successResponse(res, {
@@ -199,6 +276,7 @@ class AuthController {
           email: data.user.email,
           ...profile,
         },
+        vehicle,
         session: {
           access_token: data.session.access_token,
           refresh_token: data.session.refresh_token,
@@ -399,12 +477,24 @@ class AuthController {
         return errorResponse(res, 'PROFILE_ERROR', 'User profile not found', 404);
       }
 
+      let vehicle = null;
+      if (profile.is_driver) {
+        const { data: vehicleData } = await supabaseAdmin
+          .from('vehicles')
+          .select('id, vehicle_type, vehicle_number, model, max_passengers')
+          .eq('driver_id', req.user.id)
+          .eq('is_active', true)
+          .single();
+        vehicle = vehicleData;
+      }
+
       return successResponse(res, {
         user: {
           id: req.user.id,
           email: req.user.email,
           ...profile,
         },
+        vehicle,
       });
     } catch (error) {
       next(error);

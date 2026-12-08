@@ -14,7 +14,6 @@ interface HealthStatus {
   dependencies: {
     supabase: DependencyStatus;
     cache: DependencyStatus;
-    googleMaps?: DependencyStatus;
   };
   metrics?: {
     activeConnections: number;

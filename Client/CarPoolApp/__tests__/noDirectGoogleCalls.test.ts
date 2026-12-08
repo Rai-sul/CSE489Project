@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 
-// The app only draws the map; paid Google calls go through the server.
+// The app renders OpenStreetMap data and contains no direct Google Maps calls.
 const APP_ROOT = path.resolve(__dirname, '..');
 const SOURCE_DIRS = ['app', 'components', 'config', 'contexts', 'hooks', 'lib', 'services', 'store', 'utils'];
 

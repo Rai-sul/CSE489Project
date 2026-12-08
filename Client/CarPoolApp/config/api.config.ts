@@ -20,11 +20,6 @@ export const API_ENDPOINTS = {
     PROFILE: '/users/profile',
     UPDATE_PROFILE: '/users/profile',
     UPDATE_GENDER_PREFERENCE: '/users/gender-preference',
-    DEVICE_TOKEN: '/users/device-token',
-    NOTIFICATIONS: '/users/notifications',
-    NOTIFICATION_READ: (id: string) => `/users/notifications/${id}/read`,
-    NOTIFICATIONS_READ_ALL: '/users/notifications/read-all',
-    NOTIFICATION_PREFERENCES: '/users/notifications/preferences',
   },
   MAPS: {
     SUGGESTIONS: '/maps/suggestions',
@@ -49,7 +44,7 @@ export const API_ENDPOINTS = {
     FARE: (poolId: string) => `/pools/${poolId}/fare`,
     EXTEND_SEARCH: (poolId: string) => `/pools/${poolId}/extend-search`,
     COMPLETE_SEARCH: (poolId: string) => `/pools/${poolId}/complete-search`,
-    // FREE Google Maps navigation - no API cost, uses native app
+    // OpenStreetMap navigation links built from OSRM stop order
     NAVIGATION_LINK: (poolId: string) => `/pools/${poolId}/navigation-link`,
   },
   // Advance (scheduled) bookings. There is deliberately no discovery endpoint:
@@ -95,17 +90,5 @@ export const API_ENDPOINTS = {
     CONVERSATIONS: '/messages/conversations',
     GET_MESSAGES: (conversationId: string) => `/messages/${conversationId}`,
     MARK_READ: (messageId: string) => `/messages/${messageId}/read`,
-  },
-  PRIYO_SATHI: {
-    LIST: '/priyo-sathi',
-    ADD: '/priyo-sathi',
-    REMOVE: (companionId: string) => `/priyo-sathi/${companionId}`,
-    BLOCK: (companionId: string) => `/priyo-sathi/${companionId}/block`,
-    PENDING_REQUESTS: '/priyo-sathi/requests',
-    RESPOND_REQUEST: (requestId: string) => `/priyo-sathi/requests/${requestId}/respond`,
-    INVITE_TO_RIDE: (companionId: string) => `/priyo-sathi/${companionId}/invite`,
-    NEARBY: '/priyo-sathi/nearby',
-    GET_RIDE_INVITE: (rideId: string) => `/priyo-sathi/invite/${rideId}`,
-    ACCEPT_RIDE_INVITE: (rideId: string) => `/priyo-sathi/invite/${rideId}/accept`,
   },
 };

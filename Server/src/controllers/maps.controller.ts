@@ -2,7 +2,6 @@ import { Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { AuthRequest } from '../middleware/auth';
 import { placeSearchService } from '../services/placeSearch.service';
-import { logger } from '../utils/logger';
 import { errorResponse, successResponse, unauthorizedResponse } from '../utils/response';
 
 const latitude = z.coerce.number().min(-90).max(90);
@@ -12,13 +11,10 @@ const SuggestionsQuerySchema = z.object({
   q: z.string().max(100).default(''),
   lat: latitude.optional(),
   lng: longitude.optional(),
-}).refine(
-  ({ lat, lng }) => (lat === undefined) === (lng === undefined),
-  { path: ['lat'], message: 'Latitude and longitude must be provided together' }
-);
+});
 
 const PlaceParamsSchema = z.object({
-  placeId: z.string().regex(/^photon:(?:N|W|R):\d+:-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?$/),
+  placeId: z.string().regex(/^[A-Za-z0-9_-]{1,300}$/),
 });
 
 const AddressQuerySchema = z.object({
@@ -43,10 +39,7 @@ export class MapsController {
       const near = lat !== undefined && lng !== undefined ? { latitude: lat, longitude: lng } : undefined;
       successResponse(res, await placeSearchService.getSuggestions(userId, q, near));
     } catch (error) {
-      logger.warn('[MapsController] Destination search failed', {
-        error: error instanceof Error ? error.message : 'Unknown provider error',
-      });
-      errorResponse(res, 'MAPS_PROVIDER_ERROR', 'Destination search is temporarily unavailable.', 502);
+      next(error);
     }
   }
 

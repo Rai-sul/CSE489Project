@@ -52,7 +52,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     };
   }, []);
 
-  // Handle app state changes (coming back from Google Maps, etc.)
+  // Handle app state changes (returning from external navigation, etc.)
   const handleAppStateChange = async (nextAppState: AppStateStatus) => {
     // Only run when coming from background to active
     if (appState.current.match(/inactive|background/) && nextAppState === 'active') {

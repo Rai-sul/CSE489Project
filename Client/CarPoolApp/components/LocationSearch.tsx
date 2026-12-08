@@ -1,12 +1,11 @@
 import React, { useState } from 'react';
 import { View, Text, Modal, TouchableOpacity, ScrollView, KeyboardAvoidingView, ActivityIndicator } from 'react-native';
-import { MapPin, Search, Navigation, X } from './Icons';
+import { MapPin, Search, Clock, Navigation, X } from './Icons';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import type { Location } from '../contexts/GlobalContext';
 import type { LatLng, PlaceSuggestion } from '../services/maps.service';
 import { currentPlace, usePlaceSearch } from '../hooks/usePlaceSearch';
-import DestinationMapView from './DestinationMapView';
 
 type LocationSearchProps = {
   isOpen: boolean;
@@ -28,24 +27,16 @@ export default function LocationSearch({
   type,
   near,
 }: LocationSearchProps) {
-  const search = usePlaceSearch(near);
+  const search = usePlaceSearch(isOpen, near);
   const [isPicking, setIsPicking] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [isGettingCurrentLocation, setIsGettingCurrentLocation] = useState(false);
-  const [pendingDestination, setPendingDestination] = useState<Location | null>(null);
 
   const handleSelect = (location: Location) => {
     onSelectLocation(location);
     onClose();
     search.reset();
-    setPendingDestination(null);
     setNotice(null);
-  };
-
-  const handleClose = () => {
-    setPendingDestination(null);
-    setNotice(null);
-    onClose();
   };
 
   const handleSuggestionSelect = async (suggestion: PlaceSuggestion) => {
@@ -53,20 +44,10 @@ export default function LocationSearch({
     const location = await search.resolve(suggestion);
     setIsPicking(false);
     if (location) {
-      if (type === 'destination') {
-        setPendingDestination(location);
-      } else {
-        handleSelect(location);
-      }
+      handleSelect(location);
     } else {
       setNotice("Couldn't get that place right now. Please try again.");
     }
-  };
-
-  const handleSearchChange = (query: string) => {
-    setPendingDestination(null);
-    setNotice(null);
-    search.setQuery(query);
   };
 
   const getCurrentLocation = async () => {
@@ -75,13 +56,13 @@ export default function LocationSearch({
       const place = await currentPlace();
       if (place === 'no-permission') {
         setNotice('Allow location access to use your current location.');
-      } else if (type === 'destination') {
-        setPendingDestination(place);
+      } else if (place === 'unavailable') {
+        setNotice('Current location unavailable. Search for a place or turn on device location services.');
       } else {
         handleSelect(place);
       }
     } catch (error) {
-      console.error('Location error:', error);
+      console.error('[LocationSearch] Could not resolve the current location:', error);
       setNotice("Couldn't get your location. Please try again.");
     } finally {
       setIsGettingCurrentLocation(false);
@@ -92,7 +73,7 @@ export default function LocationSearch({
   const accentBgClass = type === 'pickup' ? 'bg-green-100' : 'bg-red-100';
   const isLoading = search.isSearching || isPicking;
   const busyNotice = search.limited && search.results.length === 0
-    ? 'Place search is temporarily unavailable. Try again or use your current location.'
+    ? 'Search is busy right now. Try a recent place or your current location.'
     : null;
   const searchNotice = search.searchFailed ? 'Search failed. Please try again.' : busyNotice;
 
@@ -121,7 +102,7 @@ export default function LocationSearch({
       visible={isOpen}
       animationType="slide"
       transparent={true}
-      onRequestClose={handleClose}
+      onRequestClose={onClose}
     >
       <KeyboardAvoidingView
         behavior="height"
@@ -131,7 +112,7 @@ export default function LocationSearch({
           <TouchableOpacity
             className="flex-1"
             activeOpacity={1}
-            onPress={handleClose}
+            onPress={onClose}
           />
           <View className="bg-white rounded-t-3xl h-[90%]">
             {/* Header */}
@@ -139,7 +120,7 @@ export default function LocationSearch({
               <Button
                 variant="ghost"
                 size="icon"
-                onPress={handleClose}
+                onPress={onClose}
                 className="rounded-full h-10 w-10"
               >
                 <X className="w-5 h-5" color="#000" />
@@ -154,7 +135,7 @@ export default function LocationSearch({
                     autoFocus
                     placeholder={placeholder}
                     value={search.query}
-                    onChangeText={handleSearchChange}
+                    onChangeText={search.setQuery}
                     className="pl-10 h-12"
                   />
                 </View>
@@ -185,55 +166,22 @@ export default function LocationSearch({
 
             {/* Scrollable Content */}
             <ScrollView className="flex-1" showsVerticalScrollIndicator={false}>
-              {pendingDestination && (
-                <View className="p-4 gap-3">
-                  <Text className="text-base font-semibold text-gray-900">
-                    Confirm {pendingDestination.name}
-                  </Text>
-                  <DestinationMapView
-                    location={{
-                      latitude: pendingDestination.latitude,
-                      longitude: pendingDestination.longitude,
-                    }}
-                    style={{ height: 220, borderRadius: 16 }}
-                  />
-                  <TouchableOpacity
-                    onPress={() => handleSelect(pendingDestination)}
-                    className="items-center rounded-xl bg-gray-900 p-4"
-                  >
-                    <Text className="font-semibold text-white">Confirm destination</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    onPress={() => setPendingDestination(null)}
-                    className="items-center p-2"
-                  >
-                    <Text className="font-medium text-gray-600">Choose another destination</Text>
-                  </TouchableOpacity>
-                </View>
-              )}
-
               {/* Loading State */}
-              {!pendingDestination && isLoading && (
+              {isLoading && (
                 <View className="p-4 items-center">
                   <ActivityIndicator size="small" color={accentColor} />
                   <Text className="text-gray-500 mt-2">Searching...</Text>
                 </View>
               )}
 
-              {!pendingDestination && (notice || searchNotice) && (
+              {(notice || searchNotice) && (
                 <View className="px-4 pt-4">
                   <Text className="text-sm text-gray-500 text-center">{notice || searchNotice}</Text>
                 </View>
               )}
 
-              {!pendingDestination && search.query.trim().length > 0 && search.query.trim().length < 3 && (
-                <View className="p-4 items-center">
-                  <Text className="text-gray-400">Enter at least 3 characters to search</Text>
-                </View>
-              )}
-
               {/* Search Results */}
-              {!pendingDestination && search.query && search.results.length > 0 && (
+              {search.query && search.results.length > 0 && (
                 <View className="p-4 gap-3">
                   <View className="flex-row items-center gap-2">
                     <Search className="w-4 h-4" color="#6b7280" />
@@ -246,16 +194,30 @@ export default function LocationSearch({
               )}
 
               {/* No Results */}
-              {!pendingDestination && search.hasSearched && !isLoading && search.results.length === 0 && !searchNotice && (
+              {search.hasSearched && !isLoading && search.results.length === 0 && !searchNotice && (
                 <View className="items-center py-8">
                   <Text className="text-gray-500">No locations found</Text>
                   <Text className="text-sm text-gray-400">Try a different search term</Text>
                 </View>
               )}
 
-              {!pendingDestination && !search.query && (
+              {/* Recent trips (when no search query) */}
+              {!search.query && search.recentPlaces.length > 0 && (
+                <View className="p-4 gap-3">
+                  <View className="flex-row items-center gap-2">
+                    <Clock className="w-4 h-4" color="#6b7280" />
+                    <Text className="text-sm font-semibold text-gray-600">Recent trips</Text>
+                  </View>
+                  <View className="gap-2">
+                    {search.recentPlaces.map((place, idx) => renderPlace(place, idx, accentColor, accentBgClass))}
+                  </View>
+                </View>
+              )}
+
+              {/* Empty State */}
+              {!search.query && search.recentPlaces.length === 0 && (
                 <View className="p-4 items-center">
-                  <Text className="text-gray-400">Search for a place or use your current location</Text>
+                  <Text className="text-gray-400">Start typing to search for a location</Text>
                 </View>
               )}
             </ScrollView>

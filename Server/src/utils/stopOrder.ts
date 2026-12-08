@@ -6,11 +6,12 @@
  * pool holds at most 3 riders, which gives at most 90 valid orders (6 for a
  * CNG), so every order is tried: no heuristics, no pruning.
  *
- * Search, join and stored pool stop orders all go through here.
+ * Search, join, advance auto-assign and the stored trip order all
+ * go through here, so matching and routing can never disagree.
  */
-import { LegTable, MatchResult, RejectionReason, RiderTiming, Stop, StopType, StoredStop, TrafficLeg } from '../types/matching';
+import { LegTable, MatchResult, RejectionReason, RiderTiming, Stop, StopType, StoredStop } from '../types/matching';
 import type { Location } from '../types';
-import type { DayCode, MatchingConfig, TrafficWindow } from '../config/matching';
+import type { MatchingConfig } from '../config/matching';
 
 /** Placeholder ride id for the rider being matched, before their ride exists. */
 export const NEW_RIDER_ID = 'NEW_RIDER';
@@ -32,16 +33,9 @@ export interface MatchRules {
   maxAddedDrivingPercent: number;
 }
 
-/**
- * screen:     OSRM times, limits loosened by MATCH_OSRM_SCREEN_FACTOR
- * traffic:    Google traffic times, the office-hours window's limits
- * osrm-final: OSRM times as the final answer, always the base limits
- */
-export type RuleMode = 'screen' | 'traffic' | 'osrm-final';
-
 export interface ResolvedRules {
   rules: MatchRules;
-  /** 'base' or the window's name, with '+screen' for the screen */
+  /** The active rule set. */
   ruleSet: string;
 }
 
@@ -239,100 +233,14 @@ export function findBestOrder(existing: RiderPoints[], newRider: RiderPoints, ta
   };
 }
 
-/**
- * Re-checks a frozen order with Google traffic legs. One ordered route gives
- * no solo traffic times, so each rider's solo time is scaled by how much
- * slower this order is in traffic than on OSRM.
- */
-export function applyTraffic(
-  evaluation: OrderEvaluation,
-  googleLegs: TrafficLeg[],
-  rules: MatchRules
-): { valid: boolean; riders: RiderTiming[]; totalDurationSeconds: number } {
-  if (googleLegs.length !== evaluation.legDurations.length) {
-    throw new Error(`Expected ${evaluation.legDurations.length} traffic legs, got ${googleLegs.length}`);
-  }
-
-  const legSeconds = googleLegs.map((leg) => leg.durationSeconds);
-  const osrmTotal = sum(evaluation.legDurations);
-  const googleTotal = sum(legSeconds);
-  const ratio = osrmTotal > 0 ? googleTotal / osrmTotal : 1;
-
-  const riders = evaluation.riders.map((timing) => {
-    const pooled = sum(legSeconds.slice(
-      positionOf(evaluation.stops, timing.rideId, 'PICKUP'),
-      positionOf(evaluation.stops, timing.rideId, 'DROPOFF')
-    ));
-    const solo = timing.soloDurationSeconds * ratio;
-    return {
-      rideId: timing.rideId,
-      soloDurationSeconds: solo,
-      pooledDurationSeconds: pooled,
-      extraSeconds: Math.max(0, pooled - solo),
-    };
-  });
-
-  return {
-    valid: riders.every((timing) => passesDelayRule(timing, rules)),
-    riders,
-    totalDurationSeconds: googleTotal,
-  };
-}
-
-// Office hours are Dhaka hours. The host may run on UTC, so never read the
-// server clock's local time.
-const dhakaClock = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'Asia/Dhaka',
-  weekday: 'short',
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23',
-});
-
-function dhakaDayAndTime(now: Date): { day: DayCode; time: string } {
-  const parts = dhakaClock.formatToParts(now);
-  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
-  return {
-    day: part('weekday').slice(0, 3).toUpperCase() as DayCode,
-    time: `${part('hour').padStart(2, '0')}:${part('minute').padStart(2, '0')}`,
-  };
-}
-
-/** The first window that covers this moment in Dhaka time, if any. */
-export function activeWindow(windows: TrafficWindow[], now: Date): TrafficWindow | null {
-  if (windows.length === 0) return null;
-  const { day, time } = dhakaDayAndTime(now);
-  return windows.find((window) => window.days.includes(day) && time >= window.from && time < window.to) ?? null;
-}
-
-export function resolveRules(cfg: MatchingConfig, now: Date, mode: RuleMode): ResolvedRules {
-  const base: MatchRules = {
-    maxExtraSeconds: cfg.maxExtraMinutes * 60,
-    maxExtraPercent: cfg.maxExtraPercent,
-    maxAddedDrivingPercent: cfg.maxAddedDrivingPercent,
-  };
-  // Free-flow OSRM times don't grow at rush hour, so a final OSRM answer
-  // always uses the base limits.
-  if (mode === 'osrm-final') return { rules: base, ruleSet: 'base' };
-
-  const window = activeWindow(cfg.trafficWindows, now);
-  const timed: MatchRules = {
-    ...base,
-    maxExtraSeconds: (window?.maxExtraMinutes ?? cfg.maxExtraMinutes) * 60,
-    maxExtraPercent: window?.maxExtraPercent ?? cfg.maxExtraPercent,
-  };
-  const name = window?.name ?? 'base';
-  if (mode === 'traffic') return { rules: timed, ruleSet: name };
-
-  // The screen must never be stricter than the traffic check it feeds.
-  // Added driving is decided on OSRM alone, so it is never loosened.
+export function resolveRules(cfg: MatchingConfig): ResolvedRules {
   return {
     rules: {
-      ...timed,
-      maxExtraSeconds: timed.maxExtraSeconds * cfg.osrmScreenFactor,
-      maxExtraPercent: timed.maxExtraPercent * cfg.osrmScreenFactor,
+      maxExtraSeconds: cfg.maxExtraMinutes * 60,
+      maxExtraPercent: cfg.maxExtraPercent,
+      maxAddedDrivingPercent: cfg.maxAddedDrivingPercent,
     },
-    ruleSet: `${name}+screen`,
+    ruleSet: 'base',
   };
 }
 

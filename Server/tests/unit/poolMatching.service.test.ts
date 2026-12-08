@@ -32,9 +32,7 @@ import { OsrmNoSegmentError, OsrmUnavailableError } from '../../src/services/osr
 import { NEW_RIDER_ID } from '../../src/utils/stopOrder';
 import { config } from '../../src/config/env';
 import { logger } from '../../src/utils/logger';
-import { googleMapsService } from '../../src/services/googleMaps.service';
-import { memoryCacheService } from '../../src/services/memoryCache.service';
-import { Location, TrafficLeg } from '../../src/types';
+import { Location } from '../../src/types';
 import { fakeSupabase as db } from './helpers/fakeSupabase';
 import {
   candidate,
@@ -67,8 +65,6 @@ const RIDER: PoolSearchInput = {
 describe('PoolMatchingService', () => {
   const service = new PoolMatchingService();
   const originalCandidates = config.matching.osrmCandidates;
-  const originalFinalists = config.matching.googleFinalists;
-  const originalTrafficCheck = config.matching.trafficCheck;
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -76,15 +72,9 @@ describe('PoolMatchingService', () => {
     db.reset();
     h.getTable.mockReset();
     config.matching.osrmCandidates = 8;
-    config.matching.googleFinalists = 5;
     vi.spyOn(logger, 'info').mockImplementation(() => logger);
     vi.spyOn(logger, 'warn').mockImplementation(() => logger);
-    // Google stays off unless a test turns it on, as on the live server today.
-    vi.spyOn(googleMapsService, 'isTrafficCheckAvailable').mockReturnValue(false);
-    vi.spyOn(googleMapsService, 'computeLegDurations').mockResolvedValue(null);
-    // Traffic results are cached in memory between search and join.
     vi.stubEnv('MVP_MODE', 'true');
-    memoryCacheService.clear();
   });
 
   afterEach(() => {
@@ -92,8 +82,6 @@ describe('PoolMatchingService', () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     config.matching.osrmCandidates = originalCandidates;
-    config.matching.googleFinalists = originalFinalists;
-    config.matching.trafficCheck = originalTrafficCheck;
   });
 
   describe('basic filters', () => {
@@ -108,6 +96,20 @@ describe('PoolMatchingService', () => {
 
       expect(db.calls).toContainEqual({ table: 'pools', method: 'is', args: ['deleted_at', null] });
       expect(response.matches.map((m) => m.poolId)).toEqual(['pool-live']);
+    });
+
+    it('only searches pools with the requested vehicle type', async () => {
+      db.tables.pools = [
+        poolRow('pool-car', [member('ride-car', 'user-car')], { vehicle_type: 'CAR' }),
+        poolRow('pool-cng', [member('ride-cng', 'user-cng')], { vehicle_type: 'CNG' }),
+      ];
+      h.getTable.mockResolvedValue(T1);
+
+      const response = await service.searchPools(RIDER);
+
+      expect(db.calls).toContainEqual({ table: 'pools', method: 'eq', args: ['vehicle_type', 'CAR'] });
+      expect(response.matches.map((match) => match.poolId)).toEqual(['pool-car']);
+      expect(h.getTable).toHaveBeenCalledTimes(1);
     });
 
     it('drops expired, full, own, driven, already-joined and female-only pools before OSRM', async () => {
@@ -157,7 +159,7 @@ describe('PoolMatchingService', () => {
     });
 
     it('treats the 40 s lookup window as closed at 40 s for an instant pool gathering riders', () => {
-      const instant = { status: 'WAITING_FOR_RIDERS' as const };
+      const instant = { is_advance: false, status: 'WAITING_FOR_RIDERS' as const };
 
       expect(service.isWithinSearchWindow({ ...instant, created_at: secondsAgo(39) }, NOW)).toBe(true);
       expect(service.isWithinSearchWindow({ ...instant, created_at: secondsAgo(40) }, NOW)).toBe(false);
@@ -248,7 +250,6 @@ describe('PoolMatchingService', () => {
       expect(outcome.ruleSet).toBe('base');
       expect(outcome.osrmTotals).toEqual({ distanceMeters: 12000, durationSeconds: 1200 });
       expect(outcome.osrmLegSeconds).toEqual([300, 600, 300]);
-      expect(outcome.googleLegSeconds).toBeNull();
       expect(outcome.result.trafficChecked).toBe(false);
     });
 
@@ -349,6 +350,7 @@ describe('PoolMatchingService', () => {
       expect(response.matches).toEqual([
         {
           poolId: 'pool-a',
+          isAdvance: false,
           currentPassengers: 1,
           maxPassengers: 3,
           seatsLeft: 2,
@@ -383,21 +385,15 @@ describe('PoolMatchingService', () => {
           'osrm_latency_ms',
           'osrm_rejections',
           'insertion_ms',
-          'google_requests',
-          'google_latency_ms',
-          'google_failures',
-          'google_rejections',
           'valid_pool_count',
           'final_join_conflicts',
           'rejection_reason_counts',
           'rule_set',
-          'finalists',
         ])
       );
       expect(fields.valid_pool_count).toBe(1);
       expect(fields.h3_candidate_count).toBe(1);
       expect(fields.rule_set).toBe('base');
-      expect(fields.finalists).toEqual([{ osrm_leg_seconds: [300, 600, 300], google_leg_seconds: null }]);
 
       const text = JSON.stringify(fields);
       for (const secret of ['rider-user', 'user-a', 'ride-a', 'pool-a', '23.75', '90.38', 'latitude']) {
@@ -406,15 +402,12 @@ describe('PoolMatchingService', () => {
     });
   });
 
-  describe('final check without Google', () => {
+  describe('OSRM-only final check', () => {
     // T2 with a longer but no slower road to the rider: it adds 4700 m, more
     // than T5's 4100 m, and stays inside the base delay limit that T5 breaks.
     const T6 = { durations: T2.durations, distances: T2.distances.map((row, i) => row.map((cell, j) => (i === 0 && j === 2 ? 6100 : cell))) };
 
-    // With Google off the final check is free, so a valid pool ranked below
-    // the finalists must not be lost behind ones that fail it.
-    it('checks every screened pool, then shows the best googleFinalists', async () => {
-      config.matching.googleFinalists = 1;
+    it('checks and ranks every shortlisted candidate using OSRM road times', async () => {
       db.tables.pools = [
         poolRow('pool-a', [member('ride-a', 'user-a')]),
         poolRow('pool-b', [member('ride-b', 'user-b', PLACES.banani, PLACES.shahbag)]),
@@ -424,136 +417,7 @@ describe('PoolMatchingService', () => {
       const response = await service.searchPools(RIDER);
 
       expect(response.matches.map((m) => m.poolId)).toEqual(['pool-b']);
-    });
-  });
-
-  describe('Google traffic check', () => {
-    const rider = { rideId: NEW_RIDER_ID, pickup: PLACES.farmgate, dropoff: PLACES.motijheel };
-    // T1's frozen order is ride-a ↑, you ↑, you ↓, ride-a ↓.
-    const T1_STOPS = [PLACES.mirpur10, PLACES.farmgate, PLACES.motijheel, PLACES.motijheel];
-    const legs = (...seconds: number[]): TrafficLeg[] =>
-      seconds.map((durationSeconds) => ({ durationSeconds, staticDurationSeconds: durationSeconds, distanceMeters: 1000 }));
-
-    beforeEach(() => {
-      vi.mocked(googleMapsService.isTrafficCheckAvailable).mockReturnValue(true);
-    });
-
-    it('asks Google once per finalist, for the frozen order only', async () => {
-      config.matching.googleFinalists = 2;
-      db.tables.pools = ['pool-a', 'pool-b', 'pool-c'].map((id) => poolRow(id, [member(`ride-${id}`, `user-${id}`)]));
-      h.getTable.mockResolvedValue(T1);
-      // 20 % slower than OSRM on every leg: nobody's extra time changes.
-      vi.mocked(googleMapsService.computeLegDurations).mockResolvedValue(legs(360, 720, 360));
-
-      const response = await service.searchPools(RIDER);
-
-      expect(googleMapsService.computeLegDurations).toHaveBeenCalledTimes(2);
-      expect(googleMapsService.computeLegDurations).toHaveBeenCalledWith(T1_STOPS);
-      expect(response.matches).toHaveLength(2);
-      expect(response.matches[0]).toMatchObject({ trafficChecked: true, yourExtraMinutes: 0, yourTripMinutes: 12 });
-    });
-
-    it('falls back to OSRM and the base limits when Google fails', async () => {
-      db.tables.pools = [poolRow('pool-a', [member('ride-a', 'user-a')])];
-      h.getTable.mockResolvedValue(T1);
-
-      const response = await service.searchPools(RIDER);
-
-      expect(googleMapsService.computeLegDurations).toHaveBeenCalledTimes(1);
-      expect(response.matches).toEqual([expect.objectContaining({ poolId: 'pool-a', trafficChecked: false })]);
-      const calls = vi.mocked(logger.info).mock.calls as unknown as Array<[string, Record<string, unknown>]>;
-      expect(calls.find(([message]) => message === '[Match] search')?.[1]).toMatchObject({
-        rule_set: 'base',
-        google_requests: 1,
-        google_failures: 1,
-      });
-    });
-
-    it('makes no call while Google is backing off, or with the traffic check switched off', async () => {
-      db.tables.pools = [poolRow('pool-a', [member('ride-a', 'user-a')])];
-      h.getTable.mockResolvedValue(T1);
-
-      vi.mocked(googleMapsService.isTrafficCheckAvailable).mockReturnValue(false);
-      const backingOff = await service.searchPools(RIDER);
-
-      vi.mocked(googleMapsService.isTrafficCheckAvailable).mockReturnValue(true);
-      config.matching.trafficCheck = false;
-      const switchedOff = await service.searchPools(RIDER);
-
-      expect(googleMapsService.computeLegDurations).not.toHaveBeenCalled();
-      expect(backingOff.matches[0].trafficChecked).toBe(false);
-      expect(switchedOff.matches[0].trafficChecked).toBe(false);
-    });
-
-    it('rejects a frozen order that is too slow in traffic', async () => {
-      h.getTable.mockResolvedValue(T2);
-      // Order ride-a ↑, you ↑, you ↓, ride-a ↓. Google: 2100 s against 1400 s on
-      // OSRM, so solo times scale by 1.5. You: 1400 s in the car against 1050 s
-      // alone, +350 s, over min(420, 25 % of 1050).
-      vi.mocked(googleMapsService.computeLegDurations).mockResolvedValue(legs(400, 1400, 300));
-
-      const outcome = await service.matchPool(candidate('pool-a', [member('ride-a', 'user-a')]), rider, { now: NOW, google: 'fetch' });
-
-      expect(outcome.result).toMatchObject({ valid: false, rejectionReason: 'EXCESSIVE_RIDER_DELAY', trafficChecked: true });
-      expect(outcome.googleLegSeconds).toEqual([400, 1400, 300]);
-    });
-
-    it('asks Google every time when googleReuseSeconds is 0', async () => {
-      const original = config.matching.googleReuseSeconds;
-      config.matching.googleReuseSeconds = 0;
-      h.getTable.mockResolvedValue(T1);
-      vi.mocked(googleMapsService.computeLegDurations).mockResolvedValue(legs(360, 720, 360));
-      const pool = candidate('pool-a', [member('ride-a', 'user-a')]);
-
-      await service.matchPool(pool, rider, { google: 'fetch' });
-      await service.matchPool(pool, rider, { google: 'fetch' });
-
-      config.matching.googleReuseSeconds = original;
-      expect(googleMapsService.computeLegDurations).toHaveBeenCalledTimes(2);
-    });
-
-    it('reuses a traffic result for the same order for googleReuseSeconds, then asks again', async () => {
-      h.getTable.mockResolvedValue(T1);
-      vi.mocked(googleMapsService.computeLegDurations).mockResolvedValue(legs(360, 720, 360));
-      const pool = candidate('pool-a', [member('ride-a', 'user-a')]);
-
-      const searched = await service.matchPool(pool, rider, { google: 'fetch' });
-      const joined = await service.matchPool(pool, rider, { google: 'fetch' });
-      expect(googleMapsService.computeLegDurations).toHaveBeenCalledTimes(1);
-      expect(joined.result.trafficChecked).toBe(true);
-      expect(joined.googleLegSeconds).toEqual(searched.googleLegSeconds);
-
-      vi.setSystemTime(new Date(NOW.getTime() + (config.matching.googleReuseSeconds + 1) * 1000));
-      await service.matchPool(pool, rider, { google: 'fetch' });
-      expect(googleMapsService.computeLegDurations).toHaveBeenCalledTimes(2);
-    });
-
-    it('asks again when the best order has changed since the cached check', async () => {
-      vi.mocked(googleMapsService.computeLegDurations).mockResolvedValue(legs(360, 720, 360));
-      const pool = candidate('pool-a', [member('ride-a', 'user-a')]);
-
-      h.getTable.mockResolvedValueOnce(T1);
-      await service.matchPool(pool, rider, { google: 'fetch' });
-      // T4 on the same stops: now you are picked up first.
-      h.getTable.mockResolvedValueOnce(T4);
-      await service.matchPool(pool, rider, { google: 'fetch' });
-
-      expect(googleMapsService.computeLegDurations).toHaveBeenCalledTimes(2);
-    });
-
-    it('never calls Google for a preview: it reuses a cached result or stays on OSRM', async () => {
-      h.getTable.mockResolvedValue(T1);
-      vi.mocked(googleMapsService.computeLegDurations).mockResolvedValue(legs(360, 720, 360));
-      const pool = candidate('pool-a', [member('ride-a', 'user-a')]);
-
-      const cold = await service.matchPool(pool, rider, { google: 'reuse-only' });
-      expect(googleMapsService.computeLegDurations).not.toHaveBeenCalled();
-      expect(cold.result.trafficChecked).toBe(false);
-
-      await service.matchPool(pool, rider, { google: 'fetch' });
-      const warm = await service.matchPool(pool, rider, { google: 'reuse-only' });
-      expect(googleMapsService.computeLegDurations).toHaveBeenCalledTimes(1);
-      expect(warm.result.trafficChecked).toBe(true);
+      expect(response.matches[0].trafficChecked).toBe(false);
     });
   });
 
