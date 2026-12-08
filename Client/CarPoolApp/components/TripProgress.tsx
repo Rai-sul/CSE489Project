@@ -11,7 +11,7 @@ import type { UserProfile, Location, Destination, Pool } from '../contexts/Globa
 import { useCombinedRoute } from '../hooks/useCombinedRoute';
 import { useDriverLocationRealtime } from '../hooks/useDriverLocationRealtime';
 import { usePoolRealtime } from '../hooks/usePoolRealtime';
-import { poolService, SearchTiming } from '../services/pool.service';
+import { SearchTiming } from '../services/pool.service';
 
 // Search phase derived from server timing
 type SearchPhase = 'initial' | 'extended' | 'expired' | 'completed';
@@ -262,25 +262,36 @@ function TripProgressInner({ userProfile, pickupLocation, destination, selectedP
     }
   }, [poolStatus]);
 
-  // Show the rest of the trip in OpenStreetMap.
+  // Open the user's pickup-to-destination directions in Google Maps.
   const handleStartNavigation = useCallback(async () => {
-    if (!selectedPool?.id) return;
     setFetchingNavLink(true);
     try {
-      const response = await poolService.getNavigationLink(selectedPool.id);
-      const url = response.success ? response.data?.links?.overview ?? response.data?.navigationUrl : null;
-      if (url) {
-        await Linking.openURL(url);
-      } else {
-        Alert.alert('Error', 'Could not open the stops in OpenStreetMap');
+      const pickup = currentMemberRide?.pickup_lat != null && currentMemberRide.pickup_lng != null
+        ? { latitude: currentMemberRide.pickup_lat, longitude: currentMemberRide.pickup_lng }
+        : pickupLocation;
+      const dropoff = currentMemberRide?.dropoff_lat != null && currentMemberRide.dropoff_lng != null
+        ? { latitude: currentMemberRide.dropoff_lat, longitude: currentMemberRide.dropoff_lng }
+        : destination;
+
+      if (
+        !pickup || !dropoff ||
+        !Number.isFinite(pickup.latitude) || !Number.isFinite(pickup.longitude) ||
+        !Number.isFinite(dropoff.latitude) || !Number.isFinite(dropoff.longitude)
+      ) {
+        Alert.alert('Error', 'Pickup and destination locations are required to open directions');
+        return;
       }
+
+      const origin = encodeURIComponent(`${pickup.latitude},${pickup.longitude}`);
+      const target = encodeURIComponent(`${dropoff.latitude},${dropoff.longitude}`);
+      await Linking.openURL(`https://www.google.com/maps/dir/?api=1&origin=${origin}&destination=${target}&travelmode=driving`);
     } catch (error) {
-      console.error('[TripProgress] Error opening OpenStreetMap:', error);
-      Alert.alert('Error', 'Failed to open OpenStreetMap');
+      console.error('[TripProgress] Error opening Google Maps directions:', error);
+      Alert.alert('Error', 'Failed to open Google Maps directions');
     } finally {
       setFetchingNavLink(false);
     }
-  }, [selectedPool?.id]);
+  }, [currentMemberRide, pickupLocation, destination]);
 
   // Open a specific location in OpenStreetMap
   const handleOpenLocation = useCallback(async (mapLink: string, label: string) => {
