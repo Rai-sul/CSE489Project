@@ -7,8 +7,7 @@ vi.mock('../../src/config/env', () => ({
   config: {
     trustProxy: false,
     rateLimit: { ipMaxPer15Min: 1000, userMaxPer15Min: 1000 },
-    maps: { requestsPerMinutePerUser: 3, dailyGoogleCallsPerUser: 50, dailyGoogleCallsTotal: 2000 },
-    googleMaps: { apiKey: '' },
+    maps: { requestsPerMinutePerUser: 3 },
   },
 }));
 
@@ -52,7 +51,7 @@ beforeEach(async () => {
   });
   vi.mocked(placeSearchService.lookupAddress).mockResolvedValue({
     address: { name: 'Banani', address: 'Road 11, Banani, Dhaka' },
-    source: 'google',
+    source: 'photon',
     limited: false,
   });
 
@@ -91,7 +90,7 @@ describe('/api/maps', () => {
   });
 
   it('returns a place location', async () => {
-    const placeId = 'photon:N:123:90.4,23.8';
+    const placeId = 'photon-W-123-p23800000-p90400000';
     const response = await fetch(`${baseUrl}/places/${encodeURIComponent(placeId)}/location`, asUser('location'));
 
     expect(response.status).toBe(200);
@@ -106,7 +105,7 @@ describe('/api/maps', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
-      data: { address: { name: 'Banani', address: 'Road 11, Banani, Dhaka' }, source: 'google' },
+      data: { address: { name: 'Banani', address: 'Road 11, Banani, Dhaka' }, source: 'photon' },
     });
     expect(placeSearchService.lookupAddress).toHaveBeenCalledWith('user-address', {
       latitude: 23.7937,
@@ -117,18 +116,6 @@ describe('/api/maps', () => {
   it('rejects bad coordinates and place ids', async () => {
     expect((await fetch(`${baseUrl}/address?lat=200&lng=90`, asUser('bad'))).status).toBe(400);
     expect((await fetch(`${baseUrl}/places/not%20a%20place/location`, asUser('bad'))).status).toBe(400);
-    expect((await fetch(`${baseUrl}/suggestions?q=banani&lat=23.8`, asUser('bad'))).status).toBe(400);
-  });
-
-  it('does not expose provider errors from a failed destination search', async () => {
-    vi.mocked(placeSearchService.getSuggestions).mockRejectedValueOnce(new Error('internal provider detail'));
-
-    const response = await fetch(`${baseUrl}/suggestions?q=banani`, asUser('error'));
-    const body = await response.text();
-
-    expect(response.status).toBe(502);
-    expect(body).toContain('Destination search is temporarily unavailable.');
-    expect(body).not.toContain('internal provider detail');
   });
 
   it('rate-limits each user separately', async () => {

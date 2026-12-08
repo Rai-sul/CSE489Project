@@ -165,6 +165,26 @@ export const searchLimiter: RateLimitRequestHandler = rateLimit({
   handler: createLimitHandler('Search'),
 });
 
+// Actions that move money (payments, top-ups, withdrawals), one budget per
+// signed-in user across the payment and wallet routes. Mount after the login
+// check; balance and history reads only count toward `userLimiter`.
+export const paymentLimiter: RateLimitRequestHandler = rateLimit({
+  windowMs: 60 * 1000,
+  limit: isProduction ? 10 : 100,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  identifier: 'payments-per-user',
+  keyGenerator: userKey,
+  message: {
+    success: false,
+    error: {
+      code: 'PAYMENT_RATE_LIMIT_EXCEEDED',
+      message: 'Too many payment attempts. Please wait.',
+    },
+  },
+  handler: createLimitHandler('Payment'),
+});
+
 /**
  * Proxy trust plus the limits that run before login. Behind a proxy, req.ip is
  * the client's address only once 'trust proxy' is set. Call it after the body

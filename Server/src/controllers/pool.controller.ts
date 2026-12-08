@@ -2,19 +2,31 @@ import { Response, NextFunction } from 'express';
 import { AuthRequest } from '../middleware/auth';
 import { supabaseAdmin } from '../config/supabase';
 import {
-  GoogleCheckStats,
   InvalidCoordinatesError,
+  MatchCandidate,
+  MatchMember,
   PinNotRoutableError,
   PoolMatchOutcome,
   poolMatchingService,
 } from '../services/poolMatching.service';
 import { OsrmUnavailableError } from '../services/osrm.service';
+import { rideEstimationService, PoolMemberLocation } from '../services/rideEstimation.service';
 import { lookupTimeService, SEARCH_TIMING } from '../services/lookupTime.service';
+import { penaltyService } from '../services/penalty.service';
+import {
+  extractLocationName,
+  NotPoolMemberError,
+  PreviewStop,
+  smartRouteService,
+  toRouteTotals,
+} from '../services/smartRoute.service';
+import { openStreetMapService } from '../services/openStreetMap.service';
 import { CreatePoolRequest, Pool, PoolStatus, Ride, RideStatus, Location, VehicleType } from '../types';
 import { CONSTANTS } from '../config/constants';
 import { h3Utils } from '../utils/h3.utils';
 import { resolveGenderRestriction } from '../utils/genderRestriction';
 import { logger } from '../utils/logger';
+import { toPoolMemberRoutes } from '../utils/poolRoutes';
 import { NEW_RIDER_ID, parseStoredStops, toStoredStops } from '../utils/stopOrder';
 import { joinFilterRejection, joinRejectionFor } from '../utils/joinRules';
 
@@ -56,6 +68,9 @@ export class PoolController {
 
       successResponse(res, {
         pools: searchResult.matches,
+        alternatives: searchResult.alternatives,
+        analytics: searchResult.analytics,
+        metadata: searchResult.metadata,
         has_matches: searchResult.hasMatches,
         total_found: searchResult.totalPoolsFound,
         routing_unavailable: searchResult.routingUnavailable,
@@ -76,6 +91,19 @@ export class PoolController {
       const userId = req.user?.id;
       if (!userId) {
         return unauthorizedResponse(res, 'Authentication required');
+      }
+
+      const cooldownStatus = await penaltyService.isUserInCooldown(userId);
+      if (cooldownStatus.inCooldown) {
+        return res.status(403).json({
+          success: false,
+          error: {
+            code: 'COOLDOWN_ACTIVE',
+            message: `You are in a cooldown period. Please wait ${Math.ceil(cooldownStatus.remainingSeconds / 60)} minutes.`,
+            ends_at: cooldownStatus.endsAt,
+          },
+          timestamp: new Date().toISOString(),
+        });
       }
 
       const poolData: CreatePoolRequest = req.body;
@@ -100,62 +128,40 @@ export class PoolController {
 
       logger.info(`[Pool] Creating pool with destination H3: ${destinationH3}, vehicle: ${poolData.vehicle_type}, gender: ${genderRestriction}, capacity: ${maxPassengers}`);
 
-      let creatorRide: Ride;
-      if (poolData.ride_id) {
-        const { data: requestedRide, error: rideError } = await supabaseAdmin
-          .from('rides')
-          .select('*')
-          .eq('id', poolData.ride_id)
-          .eq('user_id', userId)
-          .single();
+      // Calculate initial fare based on pickup to destination
+      // This ensures consistent pricing for all pool members with same route
+      const rideEstimate = await rideEstimationService.getRideEstimate(
+        pickup,
+        destination,
+        poolData.vehicle_type as VehicleType,
+        CONSTANTS.MIN_PASSENGERS // Initial estimate for a two-rider pool
+      );
 
-        if (rideError || !requestedRide) {
-          return errorResponse(res, 'RIDE_NOT_FOUND', 'Ride request not found', 404);
-        }
+      // First, create a ride for the pool creator
+      // Use location name instead of address for better user-friendliness in co-rider views
+      const { data: creatorRide, error: rideError } = await supabaseAdmin
+        .from('rides')
+        .insert({
+          user_id: userId,
+          pickup_lat: poolData.pickup_lat,
+          pickup_lng: poolData.pickup_lng,
+          pickup_address: poolData.pickup_name || poolData.pickup_address,
+          pickup_h3_index: pickupH3,
+          dropoff_lat: poolData.destination_lat,
+          dropoff_lng: poolData.destination_lng,
+          dropoff_address: poolData.destination_name || poolData.destination_address,
+          dropoff_h3_index: dropoffH3,
+          vehicle_type: poolData.vehicle_type,
+          gender_restriction: genderRestriction,
+          status: 'CREATING_POOL',
+          distance_km: rideEstimate.distanceKm,
+        })
+        .select()
+        .single();
 
-        const rideMatchesRequest =
-          requestedRide.status === 'CREATING_POOL' &&
-          !requestedRide.pool_id &&
-          requestedRide.pickup_lat === poolData.pickup_lat &&
-          requestedRide.pickup_lng === poolData.pickup_lng &&
-          requestedRide.dropoff_lat === poolData.destination_lat &&
-          requestedRide.dropoff_lng === poolData.destination_lng &&
-          requestedRide.vehicle_type === poolData.vehicle_type &&
-          requestedRide.gender_restriction === genderRestriction;
-
-        if (!rideMatchesRequest) {
-          return errorResponse(res, 'RIDE_REQUEST_MISMATCH', 'Ride request does not match this pool', 409);
-        }
-
-        creatorRide = requestedRide as Ride;
-      } else {
-        // Use location name instead of address for better user-friendliness in co-rider views.
-        const { data: requestedRide, error: rideError } = await supabaseAdmin
-          .from('rides')
-          .insert({
-            user_id: userId,
-            pickup_lat: poolData.pickup_lat,
-            pickup_lng: poolData.pickup_lng,
-            pickup_address: poolData.pickup_name || poolData.pickup_address,
-            pickup_h3_index: pickupH3,
-            dropoff_lat: poolData.destination_lat,
-            dropoff_lng: poolData.destination_lng,
-            dropoff_address: poolData.destination_name || poolData.destination_address,
-            dropoff_h3_index: dropoffH3,
-            vehicle_type: poolData.vehicle_type,
-            gender_restriction: genderRestriction,
-            status: 'CREATING_POOL',
-            distance_km: null,
-          })
-          .select()
-          .single();
-
-        if (rideError || !requestedRide) {
-          logger.error(`[Pool] Failed to create ride for pool creator: ${rideError?.message || 'No ride returned'}`);
-          throw rideError || new Error('Failed to create ride for pool creator');
-        }
-
-        creatorRide = requestedRide as Ride;
+      if (rideError) {
+        logger.error(`[Pool] Failed to create ride for pool creator: ${rideError.message}`);
+        throw rideError;
       }
 
       const { data: pool, error } = await supabaseAdmin
@@ -175,9 +181,9 @@ export class PoolController {
           gender_restriction: genderRestriction,
           current_passengers: 1,
           status: 'WAITING_FOR_RIDERS' as PoolStatus,
-          fare_per_person: null,
-          base_distance_km: null,
-          base_duration_minutes: null,
+          fare_per_person: rideEstimate.fareEstimates.with2Passengers,
+          base_distance_km: rideEstimate.distanceKm,
+          base_duration_minutes: rideEstimate.durationMinutes,
           // The creator's own two stops; every join re-plans the order.
           stop_order: toStoredStops([
             { rideId: creatorRide.id, type: 'PICKUP' },
@@ -241,6 +247,19 @@ export class PoolController {
       const { poolId } = req.params;
       const { ride_id } = req.body;
 
+      const cooldownStatus = await penaltyService.isUserInCooldown(userId);
+      if (cooldownStatus.inCooldown) {
+        return res.status(403).json({
+          success: false,
+          error: {
+            code: 'COOLDOWN_ACTIVE',
+            message: `You are in a cooldown period. Please wait ${Math.ceil(cooldownStatus.remainingSeconds / 60)} minutes.`,
+            ends_at: cooldownStatus.endsAt,
+          },
+          timestamp: new Date().toISOString(),
+        });
+      }
+
       const { data: ride, error: rideError } = await supabaseAdmin
         .from('rides')
         .select('*')
@@ -250,6 +269,11 @@ export class PoolController {
 
       if (rideError || !ride) {
         return errorResponse(res, 'RIDE_NOT_FOUND', 'Ride not found', 404);
+      }
+
+      // Advance riders are auto-assigned; they never pick a pool by hand.
+      if (ride.booking_type === 'ADVANCE') {
+        return errorResponse(res, 'ADVANCE_BOOKING_AUTO_ASSIGNED', 'Scheduled bookings are matched automatically and cannot join a pool manually', 400);
       }
 
       const candidate = await poolMatchingService.loadCandidate(poolId);
@@ -280,9 +304,7 @@ export class PoolController {
           final_join_conflicts: 0,
           rejection_reason_counts: {},
           rule_set: null,
-          google_requests: 0,
-          google_failures: 0,
-          google_rejections: 0,
+
           ...fields,
         });
 
@@ -300,10 +322,9 @@ export class PoolController {
         dropoff: { latitude: ride.dropoff_lat, longitude: ride.dropoff_lng },
       };
       const matchStartedAt = Date.now();
-      const google: GoogleCheckStats = { requests: 0, latencyMs: 0, failures: 0, rejections: 0 };
       let outcome: PoolMatchOutcome;
       try {
-        outcome = await poolMatchingService.matchPool(candidate, rider, { now, google: 'fetch', stats: google });
+        outcome = await poolMatchingService.matchPool(candidate, rider);
       } catch (error) {
         if (error instanceof OsrmUnavailableError) {
           logJoin(error.code);
@@ -322,14 +343,9 @@ export class PoolController {
 
       const matchFields = {
         match_ms: Date.now() - matchStartedAt,
-        google_requests: google.requests,
-        google_latency_ms: google.latencyMs,
-        google_failures: google.failures,
-        google_rejections: google.rejections,
         rule_set: outcome.ruleSet,
         traffic_checked: outcome.result.trafficChecked,
         osrm_leg_seconds: outcome.osrmLegSeconds,
-        google_leg_seconds: outcome.googleLegSeconds,
       };
       if (!outcome.result.valid) {
         logJoin('ROUTE_NOT_COMPATIBLE', {
@@ -373,6 +389,38 @@ export class PoolController {
         throw joinError;
       }
 
+      // The fare, from the road totals along the order just saved.
+      const riders: PoolMemberLocation[] = [
+        ...candidate.members.map((member) => ({
+          userId: member.userId,
+          pickup: member.pickup,
+          dropoff: member.dropoff,
+          pickupAddress: member.pickupAddress ?? undefined,
+          dropoffAddress: member.dropoffAddress ?? undefined,
+        })),
+        {
+          userId,
+          pickup: rider.pickup,
+          dropoff: rider.dropoff,
+          pickupAddress: ride.pickup_address ?? undefined,
+          dropoffAddress: ride.dropoff_address ?? undefined,
+        },
+      ];
+      const fareResult = await rideEstimationService.recalculatePoolFare(
+        riders,
+        pool.vehicle_type,
+        toRouteTotals(outcome.osrmTotals!)
+      );
+      const farePerPerson = fareResult.farePerPerson;
+
+      await supabaseAdmin
+        .from('pools')
+        .update({
+          fare_per_person: farePerPerson,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', poolId);
+
       // Everyone in the pool now shares it.
       await supabaseAdmin
         .from('rides')
@@ -391,7 +439,7 @@ export class PoolController {
       successResponse(res, {
         pool_id: poolId,
         member_id: joinResult.member_id,
-        fare_per_person: null,
+        fare_per_person: farePerPerson,
         current_passengers: joinResult.current_passengers,
         stop_order: stopOrder,
         your_extra_minutes: Math.round((you?.extraSeconds ?? 0) / 60),
@@ -413,18 +461,67 @@ export class PoolController {
 
       const { data: pool, error } = await supabaseAdmin
         .from('pools')
-        .select('*')
+        .select(`
+          *,
+          pool_members(
+            id,
+            user_id,
+            ride_id,
+            join_type,
+            join_score,
+            is_front_route,
+            joined_at,
+            left_at
+          ),
+          vehicles!pools_vehicle_id_fkey(vehicle_number, model, color),
+          driver:users!pools_driver_id_fkey(id, full_name, average_rating)
+        `)
         .eq('id', poolId)
         .single();
 
       if (error) {
         logger.warn(`[Pool] Error fetching pool ${poolId}: ${error.message}`);
-        return errorResponse(res, 'POOL_NOT_FOUND', 'Pool not found', 404);
+        if (error.code === 'PGRST116') {
+          return errorResponse(res, 'POOL_NOT_FOUND', 'Pool not found', 404);
+        }
+        return next(error);
       }
 
       if (!pool) {
         logger.warn(`[Pool] Pool ${poolId} not found in database`);
         return errorResponse(res, 'POOL_NOT_FOUND', 'Pool not found', 404);
+      }
+
+      // Filter out members who have left (left_at IS NOT NULL)
+      if (pool.pool_members) {
+        pool.pool_members = pool.pool_members.filter((m: any) => m.left_at === null);
+      }
+
+      // Fetch user details for pool members separately to avoid join issues
+      if (pool.pool_members && pool.pool_members.length > 0) {
+        const userIds = pool.pool_members.map((m: any) => m.user_id);
+        const rideIds = pool.pool_members.map((m: any) => m.ride_id).filter(Boolean);
+        
+        // Fetch user profiles
+        const { data: users } = await supabaseAdmin
+          .from('users')
+          .select('id, full_name')
+          .in('id', userIds);
+        
+        // Fetch ride details
+        const { data: rides } = rideIds.length > 0 
+          ? await supabaseAdmin
+              .from('rides')
+              .select('id, pickup_lat, pickup_lng, pickup_address, dropoff_lat, dropoff_lng, dropoff_address')
+              .in('id', rideIds)
+          : { data: [] };
+        
+        // Attach user and ride info to pool members
+        pool.pool_members = pool.pool_members.map((member: any) => ({
+          ...member,
+          user: users?.find((u: any) => u.id === member.user_id) || null,
+          ride: rides?.find((r: any) => r.id === member.ride_id) || null,
+        }));
       }
 
       // Calculate search timing based on pool creation time (single source of truth)
@@ -442,7 +539,7 @@ export class PoolController {
     }
   }
 
-    async leavePool(req: AuthRequest, res: Response, next: NextFunction) {
+  async leavePool(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const userId = req.user?.id;
       if (!userId) {
@@ -450,12 +547,16 @@ export class PoolController {
       }
 
       const { poolId } = req.params;
+
       const { data: result, error } = await supabaseAdmin.rpc('atomic_leave_pool', {
         p_pool_id: poolId,
         p_user_id: userId,
       });
 
-      if (error) throw error;
+      if (error) {
+        throw error;
+      }
+
       if (!result.success) {
         if (result.reason === 'NOT_MEMBER') {
           return errorResponse(res, 'NOT_IN_POOL', result.message, 404);
@@ -463,27 +564,498 @@ export class PoolController {
         if (result.reason === 'RIDE_IN_PROGRESS') {
           return errorResponse(res, 'RIDE_IN_PROGRESS', result.message, 400);
         }
-        return errorResponse(res, result.reason, result.message, 400);
+        return res.status(400).json({
+          success: false,
+          error: { code: result.reason, message: result.message },
+          timestamp: new Date().toISOString(),
+        });
       }
 
-      const { data: pool, error: poolError } = await supabaseAdmin
-        .from('pools')
-        .select('current_passengers')
-        .eq('id', poolId)
-        .maybeSingle();
-      if (poolError) throw poolError;
+      const { data: ride } = await supabaseAdmin
+        .from('rides')
+        .select('created_at')
+        .eq('id', result.ride_id)
+        .single();
 
-      if (pool?.current_passengers === 0) {
+      if (ride) {
+        const penaltyResult = await penaltyService.recordCancellation(
+          userId,
+          result.ride_id,
+          ride.created_at
+        );
+
+        if (penaltyResult.penaltyApplied) {
+          logger.info(`[Pool] Cancellation cooldown applied to ${userId} until ${penaltyResult.cooldownEndsAt}`);
+        }
+      }
+
+      // Check remaining active members (those who haven't left)
+      const { data: poolWithMembers } = await supabaseAdmin
+        .from('pools')
+        .select(`
+          *,
+          pool_members(user_id, ride_id, left_at)
+        `)
+        .eq('id', poolId)
+        .single();
+
+      // Filter to only active members (left_at IS NULL)
+      const activeMembers = poolWithMembers?.pool_members?.filter((m: any) => m.left_at === null) || [];
+      
+      // If no members remain (user was alone) or only 1 member remains, auto-cancel the pool
+      if (activeMembers.length <= 1) {
+        logger.info(`[Pool] ${activeMembers.length} member(s) left in pool ${poolId}, auto-cancelling pool`);
+        
+        // Cancel the lookup timer
         lookupTimeService.cancelLookupTimer(poolId);
-        const { error: updateError } = await supabaseAdmin
+        
+        // Update pool status to CANCELLED
+        await supabaseAdmin
           .from('pools')
-          .update({ status: 'CANCELLED', updated_at: new Date().toISOString() })
+          .update({
+            status: 'CANCELLED' as PoolStatus,
+            updated_at: new Date().toISOString(),
+          })
           .eq('id', poolId);
-        if (updateError) throw updateError;
+        
+        // If there's 1 remaining member (not the user who left), cancel their ride.
+        if (activeMembers.length === 1) {
+          const lastMember = activeMembers[0];
+          
+          // Cancel the last member's ride
+          if (lastMember.ride_id) {
+            await supabaseAdmin
+              .from('rides')
+              .update({
+                pool_id: null,
+                status: 'CANCELLED' as RideStatus,
+                cancelled_reason: 'Pool cancelled - not enough riders',
+                updated_at: new Date().toISOString(),
+              })
+              .eq('id', lastMember.ride_id);
+          }
+          
+        }
+        
+        successResponse(res, { 
+          message: 'Left pool successfully',
+          pool_cancelled: true,
+          reason: activeMembers.length === 0 ? 'You were the only member - pool cancelled' : 'Only 1 member remaining - pool auto-cancelled',
+        });
+        return;
+      }
+
+      // If more than 1 member remains, recalculate fare
+      if (activeMembers.length > 1) {
+        const rideIds = activeMembers.map((m: any) => m.ride_id).filter(Boolean);
+        const { data: memberRides } = await supabaseAdmin
+          .from('rides')
+          .select('*')
+          .in('id', rideIds);
+
+        if (memberRides && memberRides.length > 0) {
+          const members: PoolMemberLocation[] = memberRides.map((r: any) => ({
+            userId: r.user_id,
+            pickup: { latitude: r.pickup_lat, longitude: r.pickup_lng },
+            dropoff: { latitude: r.dropoff_lat, longitude: r.dropoff_lng },
+            pickupAddress: r.pickup_address,
+            dropoffAddress: r.dropoff_address,
+          }));
+
+          // Without road totals the riders keep their current fare.
+          const totals = await smartRouteService.routeTotals(poolId);
+          if (totals) {
+            const fareResult = await rideEstimationService.recalculatePoolFare(
+              members,
+              poolWithMembers.vehicle_type as VehicleType,
+              totals
+            );
+
+            // Update pool with new fare
+            await supabaseAdmin
+              .from('pools')
+              .update({
+                fare_per_person: fareResult.farePerPerson,
+                updated_at: new Date().toISOString(),
+              })
+              .eq('id', poolId);
+
+          }
+        }
       }
 
       successResponse(res, { message: 'Left pool successfully' });
     } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * What joining this pool would mean for the rider, before they join: their
+   * fare, trip time and delay, and every stop in the planned order. The match
+   * runs on OSRM road times; the app draws the route stops without a route line.
+   */
+  async previewPool(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user?.id;
+      if (!userId) {
+        return unauthorizedResponse(res, 'Authentication required');
+      }
+
+      const { poolId } = req.params;
+      const query = (req as any).validatedQuery || req.query;
+      const pickupName = query.pickup_name as string | undefined;
+      const dropoffName = query.dropoff_name as string | undefined;
+      const viewer = {
+        pickup: { latitude: Number(query.pickup_lat), longitude: Number(query.pickup_lng) },
+        dropoff: { latitude: Number(query.dropoff_lat), longitude: Number(query.dropoff_lng) },
+        pickupAddress: (query.pickup_address as string | undefined) || pickupName || null,
+        dropoffAddress: (query.dropoff_address as string | undefined) || dropoffName || null,
+      };
+
+      const loaded = await poolMatchingService.loadCandidate(poolId);
+      if (!loaded) {
+        return errorResponse(res, 'POOL_NOT_FOUND', 'Pool not found', 404);
+      }
+      // A member previewing their own pool is matched against the others.
+      const others = loaded.members.filter((member) => member.userId !== userId);
+      const candidate: MatchCandidate = {
+        pool: { ...loaded.pool, current_passengers: loaded.pool.current_passengers - (loaded.members.length - others.length) },
+        members: others,
+      };
+
+      let outcome: PoolMatchOutcome;
+      try {
+        outcome = await poolMatchingService.matchPool(candidate, {
+          rideId: NEW_RIDER_ID,
+          pickup: viewer.pickup,
+          dropoff: viewer.dropoff,
+        });
+      } catch (error) {
+        if (error instanceof OsrmUnavailableError) {
+          return errorResponse(res, error.code, 'Road routing is unavailable right now. Please try again shortly.', 503);
+        }
+        if (error instanceof PinNotRoutableError) {
+          return errorResponse(res, error.code, 'No road near your pickup or drop-off. Move the pin onto a street a car can reach.', 422);
+        }
+        if (error instanceof InvalidCoordinatesError) {
+          return errorResponse(res, error.code, error.message, 400);
+        }
+        throw error;
+      }
+
+      if (!outcome.result.valid) {
+        return res.status(400).json({
+          success: false,
+          error: {
+            code: 'ROUTE_NOT_COMPATIBLE',
+            message: 'This pool does not fit your trip',
+            reason: outcome.result.rejectionReason,
+          },
+          timestamp: new Date().toISOString(),
+        });
+      }
+
+      // The fare for the others plus the viewer, on the road totals of that order.
+      const riders: PoolMemberLocation[] = [
+        ...others.map((member) => ({ userId: member.userId, pickup: member.pickup, dropoff: member.dropoff })),
+        { userId, pickup: viewer.pickup, dropoff: viewer.dropoff },
+      ];
+      const fare = await rideEstimationService.recalculatePoolFare(
+        riders,
+        loaded.pool.vehicle_type,
+        toRouteTotals(outcome.osrmTotals!)
+      );
+      const yourFare = fare.memberFares.find((member) => member.userId === userId);
+
+      // Your time and distance in the car, on the roads of the planned order.
+      const { stopOrder, riders: timings, trafficChecked } = outcome.result;
+      const you = timings.find((timing) => timing.rideId === NEW_RIDER_ID);
+      const yourPickup = stopOrder.findIndex((stop) => stop.rideId === NEW_RIDER_ID && stop.type === 'PICKUP');
+      const yourDropoff = stopOrder.findIndex((stop) => stop.rideId === NEW_RIDER_ID && stop.type === 'DROPOFF');
+      const yourMeters = outcome.osrmLegMeters.slice(yourPickup, yourDropoff).reduce((total, meters) => total + meters, 0);
+
+      const byRide = new Map(others.map((member) => [member.rideId, member]));
+      const stops = stopOrder.map((stop, index): PreviewStop => {
+        const isYou = stop.rideId === NEW_RIDER_ID;
+        const trip = isYou ? viewer : byRide.get(stop.rideId)!;
+        const isPickup = stop.type === 'PICKUP';
+        const address = (isPickup ? trip.pickupAddress : trip.dropoffAddress) ?? null;
+        const typedName = isYou ? (isPickup ? pickupName : dropoffName) : undefined;
+        return {
+          order: index + 1,
+          rideId: stop.rideId,
+          userId: isYou ? userId : (trip as MatchMember).userId,
+          type: stop.type,
+          name: typedName || extractLocationName(address),
+          address,
+          location: isPickup ? trip.pickup : trip.dropoff,
+          isCurrentUser: isYou,
+        };
+      });
+
+      successResponse(res, {
+        poolId,
+        memberCount: riders.length,
+        userEstimate: {
+          fare: yourFare?.fare ?? fare.farePerPerson,
+          savings: yourFare?.savings ?? fare.breakdown.savings,
+          durationMinutes: Math.round((you?.pooledDurationSeconds ?? 0) / 60),
+          distanceKm: Math.round(yourMeters / 100) / 10,
+          extraMinutes: Math.round((you?.extraSeconds ?? 0) / 60),
+        },
+        stops,
+        trafficChecked,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * The pool's trip in its stored stop order, with each stop's progress and
+   * the road totals. Only the pool's members and its driver may see it.
+   */
+  async getPoolRoute(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user?.id;
+      if (!userId) {
+        return unauthorizedResponse(res, 'Authentication required');
+      }
+
+      const { poolId } = req.params;
+      const route = await smartRouteService.getStoredRoute(poolId, userId, { withTotals: true });
+      if (!route) {
+        return errorResponse(res, 'POOL_NOT_FOUND', 'Pool not found', 404);
+      }
+
+      successResponse(res, route);
+    } catch (error) {
+      if (error instanceof NotPoolMemberError) {
+        return errorResponse(res, error.code, error.message, 403);
+      }
+      next(error);
+    }
+  }
+
+  /**
+   * Recalculate fare for a pool after membership changes
+   * Called automatically when someone joins or leaves
+   */
+  async recalculateFare(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user?.id;
+      if (!userId) {
+        return unauthorizedResponse(res, 'Authentication required');
+      }
+
+      const { poolId } = req.params;
+
+      // Get pool with members and their rides
+      const { data: pool, error: poolError } = await supabaseAdmin
+        .from('pools')
+        .select(`
+          *,
+          pool_members(user_id, ride_id, left_at)
+        `)
+        .eq('id', poolId)
+        .single();
+
+      if (poolError || !pool) {
+        return errorResponse(res, 'POOL_NOT_FOUND', 'Pool not found', 404);
+      }
+
+      // Riders who left no longer share the fare.
+      const activeMembers = (pool.pool_members || []).filter((m: any) => !m.left_at);
+      const rideIds = activeMembers.map((m: any) => m.ride_id).filter(Boolean);
+      
+      if (rideIds.length === 0) {
+        return successResponse(res, {
+          poolId,
+          farePerPerson: 0,
+          totalFare: 0,
+          memberCount: 0,
+          message: 'No members in pool',
+        });
+      }
+
+      const { data: rides, error: ridesError } = await supabaseAdmin
+        .from('rides')
+        .select('*')
+        .in('id', rideIds);
+
+      if (ridesError || !rides) {
+        return errorResponse(res, 'RIDES_FETCH_ERROR', 'Failed to fetch member rides', 500);
+      }
+
+      // Build member locations
+      const members: PoolMemberLocation[] = toPoolMemberRoutes(rides);
+
+      // Without road totals the fare stays as it is.
+      const totals = await smartRouteService.routeTotals(poolId);
+      if (!totals) {
+        return successResponse(res, {
+          poolId,
+          farePerPerson: pool.fare_per_person,
+          memberCount: members.length,
+          message: 'Road routing is unavailable, so the fare was not recalculated',
+        });
+      }
+
+      // Recalculate fare
+      const fareResult = await rideEstimationService.recalculatePoolFare(
+        members,
+        pool.vehicle_type as VehicleType,
+        totals
+      );
+
+      // Update pool with new fare
+      await supabaseAdmin
+        .from('pools')
+        .update({
+          fare_per_person: fareResult.farePerPerson,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', poolId);
+
+      successResponse(res, {
+        poolId,
+        farePerPerson: fareResult.farePerPerson,
+        totalFare: fareResult.totalFare,
+        memberCount: members.length,
+        breakdown: fareResult.breakdown,
+        memberFares: fareResult.memberFares,
+        message: `Fare recalculated for ${members.length} members`,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * @deprecated Server now automatically handles extended search phase
+   * This endpoint is kept for backward compatibility but does nothing
+   * The 2-phase timer (30s initial + 10s extended) runs automatically on the server
+   */
+  async extendSearch(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user?.id;
+      if (!userId) {
+        return unauthorizedResponse(res, 'Authentication required');
+      }
+
+      const { poolId } = req.params;
+
+      // Get the pool to return current status
+      const { data: pool, error: poolError } = await supabaseAdmin
+        .from('pools')
+        .select('id, status, created_at')
+        .eq('id', poolId)
+        .single();
+
+      if (poolError || !pool) {
+        return errorResponse(res, 'POOL_NOT_FOUND', 'Pool not found', 404);
+      }
+
+      // Return current search timing - server handles extension automatically
+      const searchTiming = pool.status === 'WAITING_FOR_RIDERS' && pool.created_at
+        ? lookupTimeService.calculateTimerFromCreatedAt(pool.created_at)
+        : null;
+
+      successResponse(res, {
+        message: 'Server handles extended search automatically',
+        current_status: pool.status,
+        search_timing: searchTiming,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * @deprecated Server now automatically handles search completion
+   * This endpoint is kept for backward compatibility but does nothing
+   * The server automatically transitions or cancels the pool after the 40-second timer
+   */
+  async completeSearch(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user?.id;
+      if (!userId) {
+        return unauthorizedResponse(res, 'Authentication required');
+      }
+
+      const { poolId } = req.params;
+
+      // Get the pool
+      const { data: pool, error: poolError } = await supabaseAdmin
+        .from('pools')
+        .select('id, status, created_at, current_passengers')
+        .eq('id', poolId)
+        .single();
+
+      if (poolError || !pool) {
+        return errorResponse(res, 'POOL_NOT_FOUND', 'Pool not found', 404);
+      }
+
+      // Return current status - server handles completion automatically
+      const searchTiming = pool.status === 'WAITING_FOR_RIDERS' && pool.created_at
+        ? lookupTimeService.calculateTimerFromCreatedAt(pool.created_at)
+        : null;
+
+      successResponse(res, {
+        message: 'Server handles search completion automatically',
+        current_status: pool.status,
+        current_passengers: pool.current_passengers,
+        search_timing: searchTiming,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * OpenStreetMap links for the pool's trip, in the stored order: the next
+   * stop, the whole remaining trip, and a rider's overview.
+   */
+  async getNavigationDeepLink(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user?.id;
+      if (!userId) {
+        return unauthorizedResponse(res, 'Authentication required');
+      }
+
+      const { poolId } = req.params;
+      const route = await smartRouteService.getStoredRoute(poolId, userId);
+      if (!route) {
+        return errorResponse(res, 'POOL_NOT_FOUND', 'Pool not found', 404);
+      }
+      if (route.stops.length === 0) {
+        return errorResponse(res, 'NO_MEMBERS', 'Pool has no active members with rides', 400);
+      }
+
+      const remaining = route.stops.filter((stop) => !stop.done);
+      const nextStop = remaining[0] ?? null;
+      const links = {
+        nextStop: nextStop ? openStreetMapService.buildNextStopLinks(nextStop.location) : null,
+        wholeTrip: openStreetMapService.buildWholeTripLink(remaining.map((stop) => stop.location)),
+        // Once every stop is done, the overview shows the trip that was driven.
+        overview: openStreetMapService.buildOverviewLink((remaining.length > 0 ? remaining : route.stops).map((stop) => stop.location)),
+      };
+
+      // Old app builds open navigationUrl / platformLinks: the next stop, or the overview at the end.
+      const overviewLinks = { universal: links.overview ?? '', android: links.overview ?? '' };
+      successResponse(res, {
+        poolId,
+        nextStop,
+        links,
+        navigationUrl: links.nextStop?.universal ?? links.overview,
+        platformLinks: links.nextStop ?? overviewLinks,
+        orderedStops: route.stops,
+      });
+    } catch (error) {
+      if (error instanceof NotPoolMemberError) {
+        return errorResponse(res, error.code, error.message, 403);
+      }
       next(error);
     }
   }

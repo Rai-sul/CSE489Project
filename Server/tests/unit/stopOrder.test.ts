@@ -5,8 +5,6 @@ import {
   evaluateOrder,
   passesDelayRule,
   findBestOrder,
-  applyTraffic,
-  activeWindow,
   resolveRules,
   compareMatches,
   isValidStopOrder,
@@ -139,20 +137,9 @@ const CFG: MatchingConfig = {
   maxExtraMinutes: 7,
   maxExtraPercent: 25,
   maxAddedDrivingPercent: 75,
-  trafficWindows: [
-    { name: 'office-morning', days: ['SAT', 'SUN', 'MON', 'TUE', 'WED', 'THU'], from: '08:00', to: '10:30', maxExtraMinutes: 10, maxExtraPercent: 35 },
-    { name: 'office-evening', days: ['SAT', 'SUN', 'MON', 'TUE', 'WED', 'THU'], from: '17:00', to: '20:00', maxExtraMinutes: 10, maxExtraPercent: 35 },
-  ],
-  osrmScreenFactor: 1.5,
-  googleFinalists: 5,
-  trafficCheck: true,
-  googleReuseSeconds: 180,
   shortlistRing: 2,
   osrmCandidates: 8,
 };
-const SUNDAY_0845_DHAKA = new Date('2026-09-27T02:45:00Z');
-const FRIDAY_0900_DHAKA = new Date('2026-10-02T03:00:00Z');
-const SUNDAY_1030_DHAKA = new Date('2026-09-27T04:30:00Z');
 
 describe('enumerateOrders', () => {
   it.each([
@@ -229,6 +216,12 @@ describe('passesDelayRule', () => {
   });
 });
 
+const BASE_LOOSE = (): MatchRules => ({
+  maxExtraSeconds: 100000,
+  maxExtraPercent: 1000,
+  maxAddedDrivingPercent: 1000,
+});
+
 describe('findBestOrder', () => {
   it('skips the fastest order when it adds too much driving', () => {
     const result = findBestOrder([E], N, ADDED_DRIVING, BASE);
@@ -289,84 +282,18 @@ describe('findBestOrder', () => {
     ['PERCENT_BORDER', PERCENT_BORDER, { maxExtraPercent: 30 }],
     ['ADDED_DRIVING_BORDER', ADDED_DRIVING_BORDER, { maxAddedDrivingPercent: 80 }],
   ])('%s is refused on the defaults and accepted once its rule is raised', (_name, legTable, change) => {
-    const before = resolveRules(CFG, FRIDAY_0900_DHAKA, 'osrm-final').rules;
-    const after = resolveRules({ ...CFG, ...change }, FRIDAY_0900_DHAKA, 'osrm-final').rules;
+    const before = resolveRules(CFG).rules;
+    const after = resolveRules({ ...CFG, ...change }).rules;
     expect(findBestOrder([E], N, legTable, before).valid).toBe(false);
     expect(findBestOrder([E], N, legTable, after).valid).toBe(true);
   });
 });
 
-function BASE_LOOSE(): MatchRules {
-  return { maxExtraSeconds: 100000, maxExtraPercent: 1000, maxAddedDrivingPercent: 1000 };
-}
-
-describe('applyTraffic', () => {
-  const osrmOrder = () => evaluateOrder([P('E'), P(NEW_RIDER_ID), D(NEW_RIDER_ID), D('E')], [E, N], ADDED_DRIVING)!;
-  const doubled = [
-    { durationSeconds: 200, staticDurationSeconds: 100, distanceMeters: 1000 },
-    { durationSeconds: 2000, staticDurationSeconds: 1000, distanceMeters: 10000 },
-    { durationSeconds: 280, staticDurationSeconds: 140, distanceMeters: 1400 },
-  ];
-
-  it('scales solo times by the order\'s traffic ratio', () => {
-    expect(applyTraffic(osrmOrder(), doubled, BASE)).toEqual({
-      valid: false, // E: 2480 s pooled vs 2000 s solo = 480 s > 7 min
-      totalDurationSeconds: 2480,
-      riders: [
-        { rideId: 'E', soloDurationSeconds: 2000, pooledDurationSeconds: 2480, extraSeconds: 480 },
-        { rideId: NEW_RIDER_ID, soloDurationSeconds: 2000, pooledDurationSeconds: 2000, extraSeconds: 0 },
-      ],
-    });
-  });
-
-  it('accepts the same order under the office-hours limits', () => {
-    const officeHours = resolveRules(CFG, SUNDAY_0845_DHAKA, 'traffic').rules;
-    expect(applyTraffic(osrmOrder(), doubled, officeHours).valid).toBe(true);
-  });
-
-  it('is valid on OSRM times before traffic', () => {
-    expect(osrmOrder().riders.every((t) => passesDelayRule(t, BASE))).toBe(true);
-  });
-});
-
-describe('resolveRules and activeWindow', () => {
-  it('matches windows in Dhaka time, not the server clock', () => {
-    expect(activeWindow(CFG.trafficWindows, SUNDAY_0845_DHAKA)?.name).toBe('office-morning');
-    expect(activeWindow(CFG.trafficWindows, FRIDAY_0900_DHAKA)).toBeNull();
-    expect(activeWindow(CFG.trafficWindows, SUNDAY_1030_DHAKA)).toBeNull();
-  });
-
-  it('gives the window its own limits for traffic times', () => {
-    expect(resolveRules(CFG, SUNDAY_0845_DHAKA, 'traffic')).toEqual({
-      rules: { maxExtraSeconds: 600, maxExtraPercent: 35, maxAddedDrivingPercent: 75 },
-      ruleSet: 'office-morning',
-    });
-  });
-
-  it('loosens only the time limits for the OSRM screen', () => {
-    expect(resolveRules(CFG, SUNDAY_0845_DHAKA, 'screen')).toEqual({
-      rules: { maxExtraSeconds: 900, maxExtraPercent: 52.5, maxAddedDrivingPercent: 75 },
-      ruleSet: 'office-morning+screen',
-    });
-    expect(resolveRules(CFG, FRIDAY_0900_DHAKA, 'screen')).toEqual({
-      rules: { maxExtraSeconds: 630, maxExtraPercent: 37.5, maxAddedDrivingPercent: 75 },
-      ruleSet: 'base+screen',
-    });
-  });
-
-  it('never applies a window to final OSRM-only decisions', () => {
-    expect(resolveRules(CFG, SUNDAY_0845_DHAKA, 'osrm-final')).toEqual({
+describe('resolveRules', () => {
+  it('uses the configured limits with OSRM road times', () => {
+    expect(resolveRules(CFG)).toEqual({
       rules: { maxExtraSeconds: 420, maxExtraPercent: 25, maxAddedDrivingPercent: 75 },
       ruleSet: 'base',
-    });
-  });
-
-  it('keeps the base value for a limit the window does not set', () => {
-    const cfg = { ...CFG, trafficWindows: [{ name: 'rush', days: ['SUN' as const], from: '08:00', to: '09:00', maxExtraMinutes: 12 }] };
-    expect(resolveRules(cfg, SUNDAY_0845_DHAKA, 'traffic').rules).toEqual({
-      maxExtraSeconds: 720,
-      maxExtraPercent: 25,
-      maxAddedDrivingPercent: 75,
     });
   });
 });

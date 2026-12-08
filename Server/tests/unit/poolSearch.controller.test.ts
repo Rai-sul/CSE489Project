@@ -48,7 +48,9 @@ async function search() {
 
 const emptyResult = {
   matches: [],
+  alternatives: [],
   analytics: { totalPoolsChecked: 0, destinationHexagonsSearched: 0, pickupHexagonsSearched: 0, incompatibleReasons: {}, searchRadius: 2 },
+  metadata: { hasNearbyPools: false },
   hasMatches: false,
   totalPoolsFound: 0,
   routingUnavailable: false,

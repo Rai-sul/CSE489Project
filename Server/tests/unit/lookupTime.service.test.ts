@@ -32,6 +32,7 @@ function openPool(id: string, createdSecondsAgo: number, riders: number) {
     {
       id,
       status: 'WAITING_FOR_RIDERS',
+      is_advance: false,
       deleted_at: null,
       current_passengers: riders,
       max_passengers: 3,
@@ -130,7 +131,8 @@ describe('LookupTimeService', () => {
       expect(statusWrites()).toContainEqual({ id: 'pool-pair', status: 'WAITING_FOR_DRIVER' });
     });
 
-    // Stuck since some old restart: nobody is waiting on it any more.
+    // Stuck since some old restart: nobody is waiting on it any more, so it is
+    // closed without offering it to drivers.
     it('cancels a pool stuck for days quietly, whatever its riders', async () => {
       openPool('pool-ancient', 2 * 24 * 60 * 60, 2);
 

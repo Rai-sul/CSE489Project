@@ -14,10 +14,28 @@ export interface User {
   phone: string;
   phone_verified: boolean;
   full_name?: string;
+  profile_image_url?: string;
   gender: Gender;
   gender_preference: GenderPreference;
+  is_driver: boolean;
+  average_rating: number | null;
+  total_ratings: number;
+  total_rides: number;
+  driver_priority_lat: number | null;
+  driver_priority_lng: number | null;
+  driver_priority_address: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface UserPreferences {
+  music?: boolean;
+  talking?: boolean;
+  pets?: boolean;
+  smoking?: boolean;
+  ac?: boolean;
+  max_wait_time?: number;
+  preferred_gender?: GenderPreference;
 }
 
 export interface AuthSession {

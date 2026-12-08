@@ -70,7 +70,8 @@ const requireLogin = (verify: VerifyToken) => async (
 
 export const authenticate = requireLogin(verifyLocally);
 
-// Account changes require a current Supabase session, not only a valid JWT.
+// Payments, wallet and account changes: a logged-out or blocked user is
+// stopped at once instead of when their token expires.
 export const authenticateStrict = requireLogin(verifyWithSupabase);
 
 export const authenticateToken = authenticate;

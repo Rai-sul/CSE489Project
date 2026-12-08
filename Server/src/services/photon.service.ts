@@ -1,6 +1,6 @@
 import { logger } from '../utils/logger';
 
-const PHOTON_API_URL = 'https://photon.komoot.io/api/';
+const PHOTON_BASE_URL = 'https://photon.komoot.io/';
 const REQUEST_TIMEOUT_MS = 5000;
 const BANGLADESH_BOUNDS = '88.0,20.5,92.8,26.8';
 
@@ -11,6 +11,11 @@ export interface LatLng {
 
 export interface PhotonSuggestion {
   placeId: string;
+  name: string;
+  address: string;
+}
+
+export interface PhotonAddress {
   name: string;
   address: string;
 }
@@ -63,7 +68,18 @@ function placeIdFor(
   longitude: number,
   latitude: number
 ): string {
-  return `photon:${osmType}:${osmId}:${longitude},${latitude}`;
+  const encodeCoordinate = (value: number) =>
+    `${value < 0 ? 'm' : 'p'}${Math.round(Math.abs(value) * 1_000_000)}`;
+  return `photon-${osmType}-${osmId}-${encodeCoordinate(latitude)}-${encodeCoordinate(longitude)}`;
+}
+
+function addressForFeature(feature: PhotonFeature): PhotonAddress | null {
+  const properties = feature.properties;
+  if (!properties || properties.countrycode?.toLowerCase() !== 'bd') return null;
+
+  const name = properties.name?.trim() || properties.street?.trim() || properties.city?.trim();
+  if (!name) return null;
+  return { name, address: addressFor(properties) };
 }
 
 function isValidOsmId(value: number | string): boolean {
@@ -74,7 +90,7 @@ function isValidOsmId(value: number | string): boolean {
 
 export class PhotonService {
   async autocomplete(input: string, near?: LatLng): Promise<PhotonSuggestion[]> {
-    const url = new URL(PHOTON_API_URL);
+    const url = new URL('api/', PHOTON_BASE_URL);
     url.searchParams.set('q', input);
     url.searchParams.set('limit', '10');
     url.searchParams.set('lang', 'en');
@@ -135,12 +151,41 @@ export class PhotonService {
     }
   }
 
+  async reverseGeocode(point: LatLng): Promise<PhotonAddress | null> {
+    if (!isValidLocation(point)) return null;
+
+    const url = new URL('reverse', PHOTON_BASE_URL);
+    url.searchParams.set('lat', String(point.latitude));
+    url.searchParams.set('lon', String(point.longitude));
+    url.searchParams.set('lang', 'en');
+    url.searchParams.set('limit', '1');
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      const response = await fetch(url, { signal: controller.signal });
+      if (!response.ok) throw new Error(`Photon returned HTTP ${response.status}`);
+      const data = await response.json() as PhotonResponse;
+      const feature = data.features?.[0];
+      return feature ? addressForFeature(feature) : null;
+    } catch (error) {
+      logger.warn('[Photon] Reverse geocoding failed', {
+        error: error instanceof Error ? error.message : 'Unknown provider error',
+      });
+      throw new Error('Address lookup is temporarily unavailable.');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async placeLocation(placeId: string): Promise<LatLng | null> {
-    const match = /^photon:(?:N|W|R):\d+:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(placeId);
+    const match = /^photon-(?:N|W|R)-\d+-([pm]\d+)-([pm]\d+)$/.exec(placeId);
     if (!match) return null;
 
-    const longitude = Number(match[1]);
-    const latitude = Number(match[2]);
+    const decodeCoordinate = (value: string) =>
+      (value[0] === 'm' ? -1 : 1) * Number(value.slice(1)) / 1_000_000;
+    const latitude = decodeCoordinate(match[1]);
+    const longitude = decodeCoordinate(match[2]);
     const location = { latitude, longitude };
     return isValidLocation(location) ? location : null;
   }

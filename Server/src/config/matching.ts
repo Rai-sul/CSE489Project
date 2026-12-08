@@ -9,21 +9,6 @@ import { z } from 'zod';
  * NaN, and NaN comparisons pass silently.
  */
 
-const DAY_CODES = ['SAT', 'SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI'] as const;
-export type DayCode = (typeof DAY_CODES)[number];
-
-/** A time-of-day window (Dhaka time) with its own delay limits. */
-export interface TrafficWindow {
-  name: string;
-  days: DayCode[];
-  /** HH:MM, inclusive */
-  from: string;
-  /** HH:MM, exclusive */
-  to: string;
-  maxExtraMinutes?: number;
-  maxExtraPercent?: number;
-}
-
 export interface MatchingConfig {
   /** Extra in-vehicle time a rider may lose: minutes cap */
   maxExtraMinutes: number;
@@ -31,14 +16,6 @@ export interface MatchingConfig {
   maxExtraPercent: number;
   /** Extra driving a new rider may add: % of their solo trip distance */
   maxAddedDrivingPercent: number;
-  trafficWindows: TrafficWindow[];
-  /** How much looser the OSRM screen's time limits are than the final check */
-  osrmScreenFactor: number;
-  /** Pools sent to the Google traffic check per search */
-  googleFinalists: number;
-  trafficCheck: boolean;
-  /** How long a search's Google result may be reused by the join */
-  googleReuseSeconds: number;
   /** H3 res-7 rings around a member's trip line that still count as nearby */
   shortlistRing: number;
   /** Most pools sent to OSRM per search */
@@ -63,34 +40,8 @@ export const OSRM_DEMO_URL = 'https://router.project-osrm.org';
 
 type Env = Record<string, string | undefined>;
 
-const TIME = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'must be HH:MM (24 h)');
-
-const TrafficWindowSchema = z
-  .strictObject({
-    name: z.string().min(1),
-    days: z.array(z.enum(DAY_CODES)).min(1),
-    from: TIME,
-    to: TIME,
-    maxExtraMinutes: z.number().min(0).optional(),
-    maxExtraPercent: z.number().min(0).optional(),
-  })
-  .refine((window) => window.from < window.to, { message: 'from must be earlier than to' });
-
-const windowsSchema = z
-  .string()
-  .transform((value, ctx) => {
-    try {
-      return JSON.parse(value) as unknown;
-    } catch {
-      ctx.addIssue({ code: 'custom', message: 'must be valid JSON' });
-      return z.NEVER;
-    }
-  })
-  .pipe(z.array(TrafficWindowSchema));
-
 const numberAtLeast = (min: number) => z.string().transform(Number).pipe(z.number().min(min));
 const integerAtLeast = (min: number) => z.string().transform(Number).pipe(z.number().int().min(min));
-const booleanSchema = z.enum(['true', 'false']).transform((value) => value === 'true');
 const httpUrl = z.string().refine((value) => {
   try {
     const url = new URL(value);
@@ -126,13 +77,7 @@ export function parseMatchingConfig(env: Env): MatchingConfig {
     maxExtraMinutes: read(env, 'MATCH_MAX_EXTRA_MINUTES', numberAtLeast(0), 7, issues),
     maxExtraPercent: read(env, 'MATCH_MAX_EXTRA_PERCENT', numberAtLeast(0), 25, issues),
     maxAddedDrivingPercent: read(env, 'MATCH_MAX_ADDED_DRIVING_PERCENT', numberAtLeast(0), 75, issues),
-    trafficWindows: read(env, 'MATCH_TRAFFIC_WINDOWS', windowsSchema, [], issues),
-    osrmScreenFactor: read(env, 'MATCH_OSRM_SCREEN_FACTOR', numberAtLeast(1), 1.5, issues),
-    googleFinalists: read(env, 'MATCH_GOOGLE_FINALISTS', integerAtLeast(1), 5, issues),
-    trafficCheck: read(env, 'MATCH_TRAFFIC_CHECK', booleanSchema, true, issues),
-    // Whole seconds (a cache TTL); 0 turns reuse off.
-    googleReuseSeconds: read(env, 'MATCH_GOOGLE_REUSE_SECONDS', integerAtLeast(0), 180, issues),
-    shortlistRing: read(env, 'MATCH_SHORTLIST_RING', integerAtLeast(0), 2, issues),
+    shortlistRing: read(env, 'MATCH_SHORTLIST_RING', integerAtLeast(0), 3, issues),
     osrmCandidates: read(env, 'MATCH_OSRM_CANDIDATES', integerAtLeast(1), 8, issues),
   };
   if (issues.length > 0) fail('matching', issues);

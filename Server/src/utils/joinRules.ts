@@ -1,5 +1,6 @@
 /**
- * What every join re-checks before matching. The search result is never trusted, and
+ * What every way into a pool re-checks before the match: a normal join and a
+ * Pool joins alike. The search result is never trusted, and
  * atomic_join_pool checks most of these once more under the pool's row lock.
  */
 import { poolMatchingService, MatchCandidate } from '../services/poolMatching.service';
@@ -13,6 +14,7 @@ import { resolveGenderRestriction } from './genderRestriction';
  */
 export const JOIN_REJECTIONS = [
   { code: 'POOL_FULL', message: 'Pool is full' },
+  { code: 'POOL_NO_LONGER_ACTIVE', message: 'This scheduled pool is no longer open for joining' },
   { code: 'POOL_NO_LONGER_JOINABLE', message: 'Pool is no longer accepting riders' },
   { code: 'GENDER_NOT_COMPATIBLE', message: 'This pool is restricted to female riders' },
   // Also a rider who left: pool_members keeps one row per rider and pool.
@@ -32,7 +34,8 @@ export const joinRejection = (code: string): JoinRejection =>
 export const joinRejectionFor = (message: string | undefined): JoinRejection | undefined =>
   JOIN_REJECTIONS.find((rejection) => message?.includes(rejection.code));
 
-const JOINABLE_STATUSES: PoolStatus[] = ['WAITING_FOR_RIDERS', 'WAITING_FOR_DRIVER'];
+// Pool states a rider can still join; a driver's accept closes the pool.
+const JOINABLE_STATUSES: PoolStatus[] = ['SCHEDULED', 'WAITING_FOR_RIDERS', 'WAITING_FOR_DRIVER'];
 
 /** The search's filters again, on server time, for one pool; null when the rider may try. */
 export async function joinFilterRejection(
@@ -43,6 +46,7 @@ export async function joinFilterRejection(
 ): Promise<JoinRejection | null> {
   const { pool } = candidate;
   if (!JOINABLE_STATUSES.includes(pool.status)) return joinRejection('POOL_NO_LONGER_JOINABLE');
+  if (!poolMatchingService.isAdvancePoolJoinableNow(pool, now)) return joinRejection('POOL_NO_LONGER_ACTIVE');
   if (!poolMatchingService.isWithinSearchWindow(pool, now)) return joinRejection('POOL_NO_LONGER_JOINABLE');
   if (poolMatchingService.seatsLeft(candidate) <= 0) return joinRejection('POOL_FULL');
   // atomic_join_pool also refuses a rider who left: pool_members keeps one row per rider.

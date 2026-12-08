@@ -8,6 +8,7 @@ type MapLibreExports = typeof import('@maplibre/maplibre-react-native');
 
 const MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
 const isExpoGo = Constants.appOwnership === 'expo';
+const DEFAULT_LOCATION = { latitude: 23.8103, longitude: 90.4125 };
 
 let mapLibre: MapLibreExports | null = null;
 if (!isExpoGo) {
@@ -20,13 +21,19 @@ if (!isExpoGo) {
   }
 }
 
-type DestinationMapViewProps = {
-  location: LatLng;
+type OpenStreetMapViewProps = {
+  location?: LatLng;
+  center?: LatLng;
   markers?: MapMarkerPoint[];
+  pickupLocation?: LatLng;
+  dropoffLocation?: LatLng;
+  driverLocation?: LatLng;
   style?: StyleProp<ViewStyle>;
+  zoom?: number;
+  children?: React.ReactNode;
 };
 
-function getCamera(location: LatLng, markers?: MapMarkerPoint[]) {
+function getCamera(location: LatLng, markers: MapMarkerPoint[]) {
   if (!markers?.length) {
     return { center: [location.longitude, location.latitude] as [number, number], zoom: 15 };
   }
@@ -50,22 +57,69 @@ function getCamera(location: LatLng, markers?: MapMarkerPoint[]) {
   return { center: [longitude, latitude] as [number, number], zoom };
 }
 
-export default function DestinationMapView({ location, markers, style }: DestinationMapViewProps) {
+function mergeMarkers(
+  markers: MapMarkerPoint[],
+  pickupLocation?: LatLng,
+  dropoffLocation?: LatLng,
+  driverLocation?: LatLng
+): MapMarkerPoint[] {
+  const result = [...markers];
+  const addIfMissing = (marker: MapMarkerPoint) => {
+    if (!result.some(point => point.latitude === marker.latitude && point.longitude === marker.longitude)) {
+      result.push(marker);
+    }
+  };
+
+  if (pickupLocation) addIfMissing({ id: 'pickup-marker', ...pickupLocation, type: 'pickup' });
+  if (dropoffLocation) addIfMissing({ id: 'destination-marker', ...dropoffLocation, type: 'destination' });
+  if (driverLocation) result.push({ id: 'driver-marker', ...driverLocation, type: 'driver' });
+  return result;
+}
+
+function markerColor(marker: MapMarkerPoint): string {
+  if (marker.done) return '#9ca3af';
+  switch (marker.type) {
+    case 'pickup': return '#22c55e';
+    case 'destination': return '#ef4444';
+    case 'driver': return '#3b82f6';
+    case 'pool': return '#8b5cf6';
+    default: return '#f59e0b';
+  }
+}
+
+export default function OpenStreetMapView({
+  location,
+  center,
+  markers = [],
+  pickupLocation,
+  dropoffLocation,
+  driverLocation,
+  style,
+  zoom,
+  children,
+}: OpenStreetMapViewProps) {
+  const mapCenter = center ?? location ?? DEFAULT_LOCATION;
+  const visibleMarkers = mergeMarkers(markers, pickupLocation, dropoffLocation, driverLocation);
+  if (!visibleMarkers.length) {
+    visibleMarkers.push({ id: 'destination-marker', ...mapCenter, type: 'destination' });
+  }
+  const camera = getCamera(mapCenter, visibleMarkers);
+  if (zoom !== undefined && visibleMarkers.length <= 1) camera.zoom = zoom;
+
   if (!mapLibre) {
-    const camera = getCamera(location, markers);
     return (
       <StaticMapView
-        location={{ latitude: camera.center[1], longitude: camera.center[0] }}
-        markers={markers}
+        location={mapCenter}
+        markers={visibleMarkers}
         zoom={camera.zoom}
         style={style}
-      />
+      >
+        {children}
+      </StaticMapView>
     );
   }
 
   const { Camera, Map, Marker } = mapLibre;
-  const camera = getCamera(location, markers);
-  const visibleMarkers = markers ?? [{ id: 'destination-marker', ...location, type: 'destination' as const }];
 
   return (
     <View style={[styles.container, style]}>
@@ -75,11 +129,6 @@ export default function DestinationMapView({ location, markers, style }: Destina
         style={StyleSheet.absoluteFill}
         mapStyle={MAP_STYLE_URL}
         attribution
-        dragPan={false}
-        touchZoom={false}
-        doubleTapZoom={false}
-        touchRotate={false}
-        touchPitch={false}
       >
         <Camera initialViewState={camera} />
         {visibleMarkers.map(marker => (
@@ -89,8 +138,8 @@ export default function DestinationMapView({ location, markers, style }: Destina
             testID={marker.id}
             lngLat={[marker.longitude, marker.latitude]}
           >
-            <View style={[styles.marker, marker.type === 'pickup' ? styles.pickupMarker : styles.destinationMarker]}>
-              <View style={styles.markerCenter} />
+            <View style={[styles.marker, { backgroundColor: markerColor(marker) }]}>
+              <Text style={styles.markerLabel}>{marker.label ?? ''}</Text>
             </View>
           </Marker>
         ))}
@@ -98,6 +147,7 @@ export default function DestinationMapView({ location, markers, style }: Destina
       <Text pointerEvents="none" style={styles.attribution}>
         © OpenStreetMap contributors | OpenFreeMap
       </Text>
+      {children}
     </View>
   );
 }
@@ -117,17 +167,10 @@ const styles = StyleSheet.create({
     borderColor: '#ffffff',
     elevation: 4,
   },
-  pickupMarker: {
-    backgroundColor: '#2563eb',
-  },
-  destinationMarker: {
-    backgroundColor: '#ef4444',
-  },
-  markerCenter: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: '#ffffff',
+  markerLabel: {
+    color: '#ffffff',
+    fontSize: 10,
+    fontWeight: '700',
   },
   attribution: {
     position: 'absolute',

@@ -47,6 +47,7 @@ vi.mock('../../src/config/supabase', () => {
 vi.mock('../../src/services/poolMatching.service', () => ({ poolMatchingService: h.matcher }));
 
 import { rideController } from '../../src/controllers/ride.controller';
+import { rideEstimationService } from '../../src/services/rideEstimation.service';
 
 function mockResponse() {
   const res = { status: vi.fn(), json: vi.fn() };
@@ -54,6 +55,36 @@ function mockResponse() {
   res.json.mockReturnValue(res);
   return res;
 }
+
+describe('GET /api/rides/estimate', () => {
+  it('names the suggested route but sends no route line', async () => {
+    vi.spyOn(rideEstimationService, 'getRideEstimate').mockResolvedValue({
+      distanceKm: 4.2,
+      durationMinutes: 14,
+      durationInTraffic: 22,
+      fareEstimates: { solo: 180, with2Passengers: 120, with3Passengers: 100, with4Passengers: 90 },
+      estimatedFare: 120,
+      estimatedSavings: 60,
+      route: { summary: 'OpenStreetMap road route' },
+      trafficLevel: 'unavailable',
+      alternativeRoutes: [],
+      selectedRouteReason: 'Live traffic is not available; estimate uses OpenStreetMap road data',
+    } as any);
+    const req = {
+      user: { id: 'user-1' },
+      query: { pickup_lat: '23.7575', pickup_lng: '90.39', dropoff_lat: '23.733', dropoff_lng: '90.4172', vehicle_type: 'CAR' },
+    } as unknown as AuthRequest;
+    const res = mockResponse();
+
+    await rideController.getRideEstimate(req, res as unknown as Response, vi.fn() as unknown as NextFunction);
+
+    const body = res.json.mock.calls[0][0];
+    expect(body.data.route).toEqual({
+      summary: 'OpenStreetMap road route',
+      selectedReason: 'Live traffic is not available; estimate uses OpenStreetMap road data',
+    });
+  });
+});
 
 describe('POST /api/rides/request', () => {
   beforeEach(() => {

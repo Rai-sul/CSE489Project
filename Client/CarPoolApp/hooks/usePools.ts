@@ -81,8 +81,6 @@ export const usePools = () => {
         return { 
           success: true, 
           data: response.data,
-          // What this rider pays (their ride's stored fare), and the pool's average.
-          fare: response.data.fare,
           farePerPerson: response.data.fare_per_person,
           currentPassengers: response.data.current_passengers,
         };
@@ -139,6 +137,7 @@ export const usePools = () => {
           data: response.data,
           hasMatches: response.data.has_matches,
           totalFound: response.data.total_found,
+          alternatives: response.data.alternatives,
         };
       }
       throw new Error(response.message || 'Search failed');

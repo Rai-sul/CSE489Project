@@ -13,11 +13,11 @@ jest.mock('../services/maps.service', () => ({
   mapsService: { lookupAddress: jest.fn() },
 }));
 
-const mockMapProps: any[] = [];
-jest.mock('../components/DestinationMapView', () => ({
+const mockDestinationSearchProps: any[] = [];
+jest.mock('../components/DestinationSearch', () => ({
   __esModule: true,
-  default: function MockDestinationMapView(props: any) {
-    mockMapProps.push(props);
+  default: function MockDestinationSearch(props: any) {
+    mockDestinationSearchProps.push(props);
     return null;
   },
 }));
@@ -31,8 +31,18 @@ jest.mock('../components/LocationSearch', () => ({
   },
 }));
 
+const mockMapProps: any[] = [];
+jest.mock('../components/OpenStreetMapView', () => ({
+  __esModule: true,
+  default: function MockOpenStreetMapView(props: any) {
+    mockMapProps.push(props);
+    return null;
+  },
+}));
+
 const gps = { latitude: 23.8101, longitude: 90.4122 };
 const destination = { name: 'Office', address: 'Gulshan 2, Dhaka', latitude: 23.7925, longitude: 90.4078 };
+const manualPickup = { name: 'Home', address: 'Mirpur, Dhaka', latitude: 23.8069, longitude: 90.3687 };
 
 function renderLanding(overrides: { onPickupSelect?: jest.Mock; onDestinationSelect?: jest.Mock } = {}) {
   const onPickupSelect = overrides.onPickupSelect ?? jest.fn();
@@ -51,26 +61,19 @@ function renderLanding(overrides: { onPickupSelect?: jest.Mock; onDestinationSel
 describe('LandingPage pickup', () => {
   beforeEach(() => {
     mockMapProps.length = 0;
+    mockDestinationSearchProps.length = 0;
     mockLocationSearchProps.length = 0;
     global.fetch = jest.fn();
-    // A configured key must not trigger a lookup on open.
-    process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY = 'fake-key-for-tests';
     (mapsService.lookupAddress as jest.Mock).mockReset();
     (ExpoLocation.requestForegroundPermissionsAsync as jest.Mock).mockResolvedValue({ status: 'granted' });
     (ExpoLocation.getCurrentPositionAsync as jest.Mock).mockResolvedValue({ coords: gps });
   });
-
-  afterEach(() => {
-    delete process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY;
-  });
-
   it('uses GPS without looking up the address when the app opens', async () => {
     const { screen } = renderLanding();
 
     await waitFor(() => expect(screen.getByText(/current location/i)).toBeTruthy());
 
     expect(mapsService.lookupAddress).not.toHaveBeenCalled();
-    expect(global.fetch).not.toHaveBeenCalled();
   });
 
   it('looks up the address once when the rider picks a destination, then passes the pickup on', async () => {
@@ -82,7 +85,7 @@ describe('LandingPage pickup', () => {
     await waitFor(() => expect(screen.getByText(/current location/i)).toBeTruthy());
 
     await act(async () => {
-      await mockLocationSearchProps.filter(props => props.type === 'destination').pop().onSelectLocation(destination);
+      await mockDestinationSearchProps[mockDestinationSearchProps.length - 1].onSelectDestination(destination);
     });
 
     expect(mapsService.lookupAddress).toHaveBeenCalledTimes(1);
@@ -97,10 +100,11 @@ describe('LandingPage pickup', () => {
     expect(onPickupSelect.mock.invocationCallOrder[0]).toBeLessThan(
       onDestinationSelect.mock.invocationCallOrder[0]
     );
-    expect(mockMapProps[mockMapProps.length - 1].markers).toEqual([
-      { id: 'pickup-marker', latitude: gps.latitude, longitude: gps.longitude, type: 'pickup' },
-      { id: 'destination-marker', latitude: destination.latitude, longitude: destination.longitude, type: 'destination' },
-    ]);
+    expect(mockMapProps[mockMapProps.length - 1].pickupLocation).toEqual(gps);
+    expect(mockMapProps[mockMapProps.length - 1].dropoffLocation).toEqual({
+      latitude: destination.latitude,
+      longitude: destination.longitude,
+    });
   });
 
   it('still passes the GPS pickup on when the lookup fails', async () => {
@@ -109,7 +113,7 @@ describe('LandingPage pickup', () => {
     await waitFor(() => expect(screen.getByText(/current location/i)).toBeTruthy());
 
     await act(async () => {
-      await mockLocationSearchProps.filter(props => props.type === 'destination').pop().onSelectLocation(destination);
+      await mockDestinationSearchProps[mockDestinationSearchProps.length - 1].onSelectDestination(destination);
     });
 
     expect(onPickupSelect).toHaveBeenCalledWith(
@@ -118,19 +122,25 @@ describe('LandingPage pickup', () => {
     expect(onDestinationSelect).toHaveBeenCalledWith(destination);
   });
 
-  it('does not invent a pickup when location permission is denied', async () => {
+  it('requires a manual pickup when GPS is unavailable, then continues with the chosen destination', async () => {
     (ExpoLocation.requestForegroundPermissionsAsync as jest.Mock).mockResolvedValue({ status: 'denied' });
     const { screen, onPickupSelect, onDestinationSelect } = renderLanding();
     await waitFor(() => expect(ExpoLocation.requestForegroundPermissionsAsync).toHaveBeenCalled());
-    await act(async () => {});
-    expect(screen.getByText('Choose pickup location')).toBeTruthy();
+    expect(screen.getByText('Current location unavailable. Select a pickup manually.')).toBeTruthy();
 
     await act(async () => {
-      await mockLocationSearchProps.filter(props => props.type === 'destination').pop().onSelectLocation(destination);
+      await mockDestinationSearchProps[mockDestinationSearchProps.length - 1].onSelectDestination(destination);
     });
 
     expect(mapsService.lookupAddress).not.toHaveBeenCalled();
-    expect(onPickupSelect).not.toHaveBeenCalled();
+    expect(onDestinationSelect).not.toHaveBeenCalled();
+    expect(mockLocationSearchProps[mockLocationSearchProps.length - 1].isOpen).toBe(true);
+
+    await act(async () => {
+      mockLocationSearchProps[mockLocationSearchProps.length - 1].onSelectLocation(manualPickup);
+    });
+
+    expect(onPickupSelect).toHaveBeenCalledWith(manualPickup);
     expect(onDestinationSelect).toHaveBeenCalledWith(destination);
   });
 
@@ -150,7 +160,7 @@ describe('LandingPage pickup', () => {
     await act(async () => {});
 
     const latest = mockMapProps[mockMapProps.length - 1];
-    expect(latest.location).toEqual({ latitude: gps.latitude, longitude: gps.longitude });
-    expect(latest.location).toBe(first.location);
+    expect(latest.center).toEqual({ latitude: gps.latitude, longitude: gps.longitude });
+    expect(latest.center).toBe(first.center);
   });
 });

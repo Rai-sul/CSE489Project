@@ -38,15 +38,34 @@ export const config = {
     anonKey: process.env.SUPABASE_ANON_KEY || '',
     serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY || '',
   },
-  googleMaps: {
-    apiKey: process.env.GOOGLE_MAPS_API_KEY || '',
-  },
   maps: {
-    // Google Places/Geocoding calls per day for place search and address lookup.
-    dailyGoogleCallsPerUser: parseInt(process.env.MAPS_DAILY_GOOGLE_CALLS_PER_USER || '50', 10),
-    dailyGoogleCallsTotal: parseInt(process.env.MAPS_DAILY_GOOGLE_CALLS_TOTAL || '2000', 10),
     // /api/maps requests per minute per signed-in user.
     requestsPerMinutePerUser: parseInt(process.env.MAPS_REQUESTS_PER_MINUTE || '60', 10),
+  },
+  h3: {
+    resolutionPickup: parseInt(process.env.H3_RESOLUTION_PICKUP || '9', 10),
+    resolutionDestination: parseInt(process.env.H3_RESOLUTION_DESTINATION || '7', 10),
+    resolutionDriver: parseInt(process.env.H3_RESOLUTION_DRIVER || '8', 10),
+    searchRadius: parseInt(process.env.H3_SEARCH_RADIUS || '2', 10), // Default for destination (res 7: 2 rings × 2.4km ≈ 4.8km)
+    searchRadiusPickup: parseInt(process.env.H3_SEARCH_RADIUS_PICKUP || '6', 10), // For pickup (res 9: 6 rings × 0.35km ≈ 2.1km)
+    searchRadiusDestination: parseInt(process.env.H3_SEARCH_RADIUS_DESTINATION || '2', 10), // For destination (res 7: 2 rings × 2.4km ≈ 4.8km)
+  },
+  advanceBooking: {
+    // Every advance-booking window is expressed in "units". Production uses
+    // real minutes; set ADVANCE_TIME_UNIT=seconds to compress them for dev/QA
+    // so a 30-minute window becomes 30 seconds.
+    unitSeconds: process.env.ADVANCE_TIME_UNIT === 'seconds' ? 1 : 60,
+    // Max spread between the earliest and latest pickup time inside one pool.
+    poolWindowUnits: parseInt(process.env.ADVANCE_POOL_WINDOW || '30', 10),
+    // How far before the earliest pickup the confirmation step opens.
+    confirmLeadUnits: parseInt(process.env.ADVANCE_CONFIRM_LEAD || '10', 10),
+    // How long riders get to confirm once it opens. The remainder of the lead
+    // is the runway for driver search and instant backfill.
+    confirmWindowUnits: parseInt(process.env.ADVANCE_CONFIRM_WINDOW || '5', 10),
+    // Furthest ahead a rider may schedule a pickup.
+    maxLeadDays: parseInt(process.env.ADVANCE_MAX_LEAD_DAYS || '7', 10),
+    // Dispatch a pool that ends up with a single confirmed rider. Off by default.
+    soloFallback: process.env.ADVANCE_SOLO_FALLBACK === 'true',
   },
   // Pool-matching rules and the OSRM road router. Checked at startup: a bad
   // value stops the server. See config/matching.ts.

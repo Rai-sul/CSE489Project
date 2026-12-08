@@ -19,7 +19,7 @@ describe('mapsService (rider app → server, never Google)', () => {
 
   it('searches places through the server', async () => {
     const data = {
-      suggestions: [{ source: 'photon', placeId: 'photon:N:123:90.4,23.79', name: 'Banani 11', address: 'Dhaka' }],
+      suggestions: [{ source: 'photon', placeId: 'photon-N-123-p23790000-p90400000', name: 'Banani 11', address: 'Dhaka' }],
       limited: false,
     };
     get.mockResolvedValue({ success: true, data });
@@ -41,16 +41,16 @@ describe('mapsService (rider app → server, never Google)', () => {
   it("gets a suggestion's coordinates from the server", async () => {
     get.mockResolvedValue({ success: true, data: { location: { latitude: 23.79, longitude: 90.4 }, limited: false } });
 
-    const location = await mapsService.placeLocation('ChIJbanani11');
+    const location = await mapsService.placeLocation('photon-N-123-p23790000-p90400000');
 
-    expect(get).toHaveBeenCalledWith('/maps/places/ChIJbanani11/location');
+    expect(get).toHaveBeenCalledWith('/maps/places/photon-N-123-p23790000-p90400000/location');
     expect(location).toEqual({ latitude: 23.79, longitude: 90.4 });
   });
 
   it('looks up an address through the server', async () => {
     get.mockResolvedValue({
       success: true,
-      data: { address: { name: 'Banani', address: 'Road 11, Banani, Dhaka' }, source: 'google', limited: false },
+      data: { address: { name: 'Banani', address: 'Road 11, Banani, Dhaka' }, source: 'photon', limited: false },
     });
 
     const found = await mapsService.lookupAddress(23.7937, 90.4066);

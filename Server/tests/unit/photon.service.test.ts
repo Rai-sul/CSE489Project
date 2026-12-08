@@ -38,7 +38,7 @@ describe('PhotonService', () => {
     expect(requestedUrl.searchParams.get('lat')).toBe('23.81');
     expect(requestedUrl.searchParams.get('lon')).toBe('90.41');
     expect(results).toEqual([{
-      placeId: 'photon:N:123:90.3687,23.8069',
+      placeId: 'photon-N-123-p23806900-p90368700',
       name: 'Mirpur 10',
       address: 'Mirpur 10, Dhaka, Dhaka Division, Bangladesh',
     }]);
@@ -72,8 +72,8 @@ describe('PhotonService', () => {
     const service = new PhotonService();
 
     await expect(service.placeLocation('google:place')).resolves.toBeNull();
-    await expect(service.placeLocation('photon:N:123:181,23.8')).resolves.toBeNull();
-    await expect(service.placeLocation('photon:N:123:90.4,23.8')).resolves.toEqual({
+    await expect(service.placeLocation('photon-N-123-p23800000-p181000000')).resolves.toBeNull();
+    await expect(service.placeLocation('photon-N-123-p23800000-p90400000')).resolves.toEqual({
       latitude: 23.8,
       longitude: 90.4,
     });

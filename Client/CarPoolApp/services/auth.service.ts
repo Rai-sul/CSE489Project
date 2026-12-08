@@ -1,6 +1,6 @@
 import { apiClient } from '../utils/apiClient';
 import { API_ENDPOINTS, API_CONFIG } from '../config/api.config';
-import { ApiResponse, User, AuthSession } from '../types';
+import { ApiResponse, User, UserPreferences, Location, AuthSession } from '../types';
 
 type AuthPayload = ApiResponse<{ user: User; token?: string; session?: AuthSession }>;
 
@@ -111,4 +111,9 @@ export const userService = {
   async updateProfile(data: Partial<User>): Promise<ApiResponse<User>> {
     return apiClient.put(API_ENDPOINTS.USER.UPDATE_PROFILE, data);
   },
+
+  async setGenderPreference(preference: string): Promise<ApiResponse> {
+    return apiClient.put(API_ENDPOINTS.USER.UPDATE_GENDER_PREFERENCE, { preference });
+  },
+
 };

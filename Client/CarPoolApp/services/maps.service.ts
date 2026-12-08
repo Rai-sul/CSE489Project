@@ -1,20 +1,27 @@
 import { apiClient } from '../utils/apiClient';
 import { API_ENDPOINTS } from '../config/api.config';
 
-/** Photon place search and address lookup through the server; no provider calls are made here. */
+/**
+ * Place search and address lookup. The server answers from recent trips first
+ * and uses Photon for OpenStreetMap geocoding.
+ */
 
 export type LatLng = { latitude: number; longitude: number };
 
 export interface PlaceSuggestion {
-  source: 'photon';
+  source: 'recent' | 'photon';
   name: string;
   address: string;
-  placeId: string;
+  // Recent trips come with coordinates...
+  latitude?: number;
+  longitude?: number;
+  // ...Photon suggestions with a place id instead (see placeLocation).
+  placeId?: string;
 }
 
 export interface SuggestionsResult {
   suggestions: PlaceSuggestion[];
-  // The server's per-user maps quota ran out.
+  // Kept for API compatibility; the Photon provider does not use a daily quota.
   limited: boolean;
 }
 
@@ -38,7 +45,7 @@ async function suggestions(query: string, near?: LatLng): Promise<SuggestionsRes
   return response.data;
 }
 
-/** Coordinates of a Google suggestion; its name and address come from the suggestion. */
+/** Coordinates of a Photon suggestion; its name and address come from the suggestion. */
 async function placeLocation(placeId: string): Promise<LatLng | null> {
   const response = await apiClient.get<Envelope<{ location: LatLng | null }>>(
     API_ENDPOINTS.MAPS.PLACE_LOCATION(placeId)

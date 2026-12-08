@@ -12,7 +12,7 @@
  * fallback_speed is never sent: it fills "no route" cells with straight-line
  * guesses, and a null cell must stay a "no road route" answer.
  *
- * OSRM durations are free-flow; the Google traffic check handles rush hour.
+ * OSRM durations are free-flow; live traffic data is not available.
  */
 import { config } from '../config/env';
 import type { OsrmConfig } from '../config/matching';

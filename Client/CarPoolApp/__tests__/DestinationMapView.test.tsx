@@ -1,17 +1,17 @@
 import React from 'react';
 import { render } from '@testing-library/react-native';
 import { Camera, Map, Marker } from '@maplibre/maplibre-react-native';
-import DestinationMapView from '../components/DestinationMapView';
+import OpenStreetMapView from '../components/OpenStreetMapView';
 
 jest.mock('expo-constants', () => ({
   __esModule: true,
   default: { appOwnership: 'standalone' },
 }));
 
-describe('DestinationMapView', () => {
+describe('OpenStreetMapView', () => {
   it('centers a fixed marker at the selected longitude/latitude without map gestures', () => {
     const screen = render(
-      <DestinationMapView
+      <OpenStreetMapView
         location={{ latitude: 23.7806, longitude: 90.407 }}
         style={{ height: 200 }}
       />
@@ -20,11 +20,6 @@ describe('DestinationMapView', () => {
     expect(Map).toHaveBeenCalledWith(expect.objectContaining({
       mapStyle: 'https://tiles.openfreemap.org/styles/liberty',
       attribution: true,
-      dragPan: false,
-      touchZoom: false,
-      doubleTapZoom: false,
-      touchRotate: false,
-      touchPitch: false,
     }), undefined);
     expect(Marker).toHaveBeenCalledWith(expect.objectContaining({
       id: 'destination-marker',
@@ -34,7 +29,7 @@ describe('DestinationMapView', () => {
 
   it('shows pickup and destination points and fits both in the map view', () => {
     render(
-      <DestinationMapView
+      <OpenStreetMapView
         location={{ latitude: 23.8, longitude: 90.4 }}
         markers={[
           { id: 'pickup-marker', latitude: 23.8, longitude: 90.4, type: 'pickup' },

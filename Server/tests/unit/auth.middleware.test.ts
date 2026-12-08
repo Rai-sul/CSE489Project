@@ -4,8 +4,14 @@ import type { Server } from 'http';
 import type { AddressInfo } from 'net';
 import { AuthApiError, AuthInvalidJwtError } from '@supabase/supabase-js';
 
-const { auth } = vi.hoisted(() => ({
+const { auth, stubController } = vi.hoisted(() => ({
   auth: { getClaims: vi.fn(), getUser: vi.fn() },
+  // Every controller method answers 200 with the user the login check attached.
+  stubController: () =>
+    new Proxy({}, {
+      get: (_target, prop) =>
+        prop === 'then' ? undefined : (req: any, res: any) => res.json({ user: req.user ?? null }),
+    }),
 }));
 
 vi.mock('../../src/config/env', () => ({
@@ -18,7 +24,22 @@ vi.mock('../../src/config/env', () => ({
 
 vi.mock('../../src/config/supabase', () => ({ supabase: { auth }, supabaseAdmin: {} }));
 
+vi.mock('../../src/controllers/payment.controller', () => ({ paymentController: stubController() }));
+vi.mock('../../src/controllers/wallet.controller', () => ({ walletController: stubController() }));
+vi.mock('../../src/controllers/user.controller', () => ({ userController: stubController() }));
+vi.mock('../../src/controllers/auth.controller', () => ({ authController: stubController() }));
+vi.mock('../../src/controllers/driver.controller', () => ({ driverController: stubController() }));
+vi.mock('../../src/controllers/pool.controller', () => ({ poolController: stubController() }));
+vi.mock('../../src/controllers/offline.controller', () => ({ offlineController: stubController() }));
+
 import { authenticate, authenticateStrict, optionalAuth } from '../../src/middleware/auth';
+import paymentRoutes from '../../src/routes/payment.routes';
+import walletRoutes from '../../src/routes/wallet.routes';
+import userRoutes from '../../src/routes/user.routes';
+import authRoutes from '../../src/routes/auth.routes';
+import driverRoutes from '../../src/routes/driver.routes';
+import poolRoutes from '../../src/routes/pool.routes';
+import offlineRoutes from '../../src/routes/offline.routes';
 
 // Tokens: 'token-<name>' is a live session of user-<name>. 'token-signedout' is
 // correctly signed, but Supabase has ended its session. 'expired' makes
@@ -81,6 +102,7 @@ beforeEach(() => {
     return { data: { user: userOf(jwt.replace('token-', '')) }, error: null };
   });
 });
+
 const servers: Server[] = [];
 
 async function startApp(addRoutes: (app: Express) => void): Promise<string> {
@@ -179,5 +201,67 @@ describe('optionalAuth', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ user: null });
+  });
+});
+
+describe('routes that ask Supabase Auth on every request', () => {
+  const start = () =>
+    startApp((app) => {
+      app.use('/api/payments', paymentRoutes);
+      app.use('/api/wallet', walletRoutes);
+      app.use('/api/users', userRoutes);
+      app.use('/api/auth', authRoutes);
+      app.use('/api/driver', driverRoutes);
+      app.use('/api/pools', poolRoutes);
+      app.use('/api/offline', offlineRoutes);
+    });
+
+  const send = (url: string, method: string, path: string, token: string) =>
+    fetch(`${url}${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: method === 'GET' ? undefined : JSON.stringify({ vehicle_type: 'CAR', vehicle_number: 'DHAKA-GA-1234' }),
+    });
+
+  it.each([
+    ['POST', '/api/payments/process'],
+    ['GET', '/api/payments/history'],
+    ['GET', '/api/wallet/balance'],
+    ['POST', '/api/wallet/topup'],
+    ['POST', '/api/wallet/add-funds'],
+    ['POST', '/api/wallet/withdraw'],
+    ['GET', '/api/wallet/transactions'],
+    ['GET', '/api/wallet/check-balance'],
+    ['POST', '/api/wallet/pay'],
+    ['PUT', '/api/users/profile'],
+    ['PUT', '/api/users/gender-preference'],
+    ['DELETE', '/api/users/account'],
+    ['POST', '/api/auth/change-password'],
+    ['POST', '/api/driver/vehicle'],
+    // Offline sync replays queued actions, profile updates included.
+    ['POST', '/api/offline/sync'],
+    ['POST', '/api/offline/resolve-conflicts'],
+  ])('%s %s refuses an ended session and serves a live one', async (method, path) => {
+    const url = await start();
+
+    expect((await send(url, method, path, 'token-signedout')).status).toBe(401);
+
+    const live = await send(url, method, path, 'token-dave');
+    expect(live.status).toBe(200);
+    expect(await live.json()).toEqual({ user: { id: 'user-dave', email: 'dave@example.com' } });
+  });
+
+  it('pool search keeps the fast local check', async () => {
+    const url = await start();
+
+    const response = await send(
+      url,
+      'GET',
+      '/api/pools/search?pickup_lat=23.78&pickup_lng=90.40&dropoff_lat=23.75&dropoff_lng=90.39&vehicle_type=CAR',
+      'token-erin',
+    );
+
+    expect(response.status).toBe(200);
+    expect(auth.getUser).not.toHaveBeenCalled();
   });
 });

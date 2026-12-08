@@ -1,170 +1,130 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import {
-  Image,
-  StyleSheet,
-  Text,
-  View,
-  type LayoutChangeEvent,
-  type StyleProp,
-  type ViewStyle,
-} from 'react-native';
+import React, { useMemo, useState } from 'react';
+import { Image, Linking, StyleSheet, Text, TouchableOpacity, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
 
-type LatLng = { latitude: number; longitude: number };
+export type LatLng = { latitude: number; longitude: number };
 
 export type MapMarkerPoint = LatLng & {
   id: string;
-  type: 'pickup' | 'destination';
+  type: 'pickup' | 'destination' | 'driver' | 'stop' | 'pool';
+  label?: string;
+  done?: boolean;
+  title?: string;
 };
 
 type StaticMapViewProps = {
   location: LatLng;
   markers?: MapMarkerPoint[];
-  zoom?: number;
   style?: StyleProp<ViewStyle>;
-};
-
-type MapTile = {
-  key: string;
-  uri: string;
-  left: number;
-  top: number;
+  zoom?: number;
+  children?: React.ReactNode;
 };
 
 const TILE_SIZE = 256;
-const ZOOM = 15;
 const MAX_MERCATOR_LATITUDE = 85.05112878;
-const TILE_URL = 'https://tile.openstreetmap.org';
 
-function getTiles(latitude: number, longitude: number, zoom: number, width: number, height: number): MapTile[] {
-  if (width <= 0 || height <= 0) return [];
-
-  const clampedLatitude = Math.max(-MAX_MERCATOR_LATITUDE, Math.min(MAX_MERCATOR_LATITUDE, latitude));
-  const clampedLongitude = Math.max(-180, Math.min(180, longitude));
-  const worldSize = TILE_SIZE * 2 ** zoom;
-  const latitudeRadians = clampedLatitude * Math.PI / 180;
-  const centerX = ((clampedLongitude + 180) / 360) * worldSize;
-  const centerY = (
-    (1 - Math.log(Math.tan(latitudeRadians) + 1 / Math.cos(latitudeRadians)) / Math.PI) / 2
-  ) * worldSize;
-
-  const firstTileX = Math.floor((centerX - width / 2) / TILE_SIZE);
-  const lastTileX = Math.floor((centerX + width / 2) / TILE_SIZE);
-  const firstTileY = Math.floor((centerY - height / 2) / TILE_SIZE);
-  const lastTileY = Math.floor((centerY + height / 2) / TILE_SIZE);
-  const tileCount = 2 ** zoom;
-  const tiles: MapTile[] = [];
-
-  for (let tileY = firstTileY; tileY <= lastTileY; tileY += 1) {
-    if (tileY < 0 || tileY >= tileCount) continue;
-
-    for (let tileX = firstTileX; tileX <= lastTileX; tileX += 1) {
-      const wrappedX = ((tileX % tileCount) + tileCount) % tileCount;
-      tiles.push({
-        key: `${zoom}/${tileX}/${tileY}`,
-        uri: `${TILE_URL}/${zoom}/${wrappedX}/${tileY}.png`,
-        left: width / 2 + tileX * TILE_SIZE - centerX,
-        top: height / 2 + tileY * TILE_SIZE - centerY,
-      });
-    }
-  }
-
-  return tiles;
+function toTile(point: LatLng, zoom: number) {
+  const scale = 2 ** zoom;
+  const latitude = Math.max(-MAX_MERCATOR_LATITUDE, Math.min(MAX_MERCATOR_LATITUDE, point.latitude));
+  const latitudeRadians = latitude * Math.PI / 180;
+  const longitude = Math.max(-180, Math.min(180, point.longitude));
+  return {
+    x: ((longitude + 180) / 360) * scale,
+    y: (1 - Math.asinh(Math.tan(latitudeRadians)) / Math.PI) / 2 * scale,
+  };
 }
 
-function markerPosition(marker: MapMarkerPoint, center: LatLng, zoom: number, width: number, height: number) {
-  const worldSize = TILE_SIZE * 2 ** zoom;
-  const centerLatitude = Math.max(-MAX_MERCATOR_LATITUDE, Math.min(MAX_MERCATOR_LATITUDE, center.latitude));
-  const markerLatitude = Math.max(-MAX_MERCATOR_LATITUDE, Math.min(MAX_MERCATOR_LATITUDE, marker.latitude));
-  const centerX = ((Math.max(-180, Math.min(180, center.longitude)) + 180) / 360) * worldSize;
-  const markerX = ((Math.max(-180, Math.min(180, marker.longitude)) + 180) / 360) * worldSize;
-  const centerRadians = centerLatitude * Math.PI / 180;
-  const markerRadians = markerLatitude * Math.PI / 180;
-  const centerY = (
-    (1 - Math.log(Math.tan(centerRadians) + 1 / Math.cos(centerRadians)) / Math.PI) / 2
-  ) * worldSize;
-  const markerY = (
-    (1 - Math.log(Math.tan(markerRadians) + 1 / Math.cos(markerRadians)) / Math.PI) / 2
-  ) * worldSize;
-  let deltaX = markerX - centerX;
-  if (deltaX > worldSize / 2) deltaX -= worldSize;
-  if (deltaX < -worldSize / 2) deltaX += worldSize;
+function wrapTileX(x: number, worldSize: number): number {
+  return ((x % worldSize) + worldSize) % worldSize;
+}
 
-  return {
-    left: width / 2 + deltaX - 14,
-    top: height / 2 + markerY - centerY - 14,
-  };
+function markerColor(marker: MapMarkerPoint): string {
+  if (marker.done) return '#9ca3af';
+  switch (marker.type) {
+    case 'pickup': return '#22c55e';
+    case 'destination': return '#ef4444';
+    case 'driver': return '#3b82f6';
+    case 'pool': return '#8b5cf6';
+    default: return '#f59e0b';
+  }
 }
 
 export default function StaticMapView({
   location,
   markers,
-  zoom = ZOOM,
   style,
+  zoom = 15,
+  children,
 }: StaticMapViewProps) {
-  const [dimensions, setDimensions] = useState({ width: 0, height: 0 });
-  const [tileLoadFailed, setTileLoadFailed] = useState(false);
-  const tiles = useMemo(
-    () => getTiles(location.latitude, location.longitude, zoom, dimensions.width, dimensions.height),
-    [location.latitude, location.longitude, zoom, dimensions.width, dimensions.height]
-  );
-  const visibleMarkers = markers ?? [{ id: 'destination-marker', ...location, type: 'destination' as const }];
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const level = Math.max(0, Math.min(19, Math.floor(zoom)));
+  const worldSize = 2 ** level;
+  const centerTile = toTile(location, level);
+  const visibleMarkers = markers?.length
+    ? markers
+    : [{ id: 'destination-marker', ...location, type: 'destination' as const }];
+  const tiles = useMemo(() => {
+    if (size.width <= 0 || size.height <= 0) return [];
+    const minX = Math.floor(centerTile.x - size.width / (2 * TILE_SIZE));
+    const maxX = Math.floor(centerTile.x + size.width / (2 * TILE_SIZE));
+    const minY = Math.max(0, Math.floor(centerTile.y - size.height / (2 * TILE_SIZE)));
+    const maxY = Math.min(worldSize - 1, Math.floor(centerTile.y + size.height / (2 * TILE_SIZE)));
 
-  useEffect(() => {
-    setTileLoadFailed(false);
-  }, [location.latitude, location.longitude]);
+    return Array.from({ length: maxY - minY + 1 }, (_, row) => minY + row)
+      .flatMap(y => Array.from({ length: maxX - minX + 1 }, (_, column) => minX + column)
+        .map(x => ({
+          x: wrapTileX(x, worldSize),
+          y,
+          left: size.width / 2 + (x - centerTile.x) * TILE_SIZE,
+          top: size.height / 2 + (y - centerTile.y) * TILE_SIZE,
+        })));
+  }, [centerTile.x, centerTile.y, size.height, size.width, worldSize]);
 
   const handleLayout = (event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
-    setDimensions(current => current.width === width && current.height === height
-      ? current
-      : { width, height });
+    setSize({ width, height });
+  };
+
+  const openInOpenStreetMap = () => {
+    const pickup = visibleMarkers.find(marker => marker.type === 'pickup');
+    const destination = visibleMarkers.find(marker => marker.type === 'destination') ?? location;
+    const url = pickup
+      ? `https://www.openstreetmap.org/directions?engine=fossgis_osrm_car&route=${pickup.latitude},${pickup.longitude};${destination.latitude},${destination.longitude}`
+      : `https://www.openstreetmap.org/?mlat=${destination.latitude}&mlon=${destination.longitude}#map=${level}/${destination.latitude}/${destination.longitude}`;
+    void Linking.openURL(url);
   };
 
   return (
-    <View
-      testID="static-map-container"
-      accessibilityLabel="Map preview"
-      style={[styles.container, style]}
-      onLayout={handleLayout}
-    >
+    <View testID="static-map-container" onLayout={handleLayout} style={[styles.container, style]}>
       {tiles.map(tile => (
         <Image
-          key={tile.key}
+          key={`${level}/${tile.x}/${tile.y}`}
           testID="map-tile"
-          source={{
-            uri: tile.uri,
-            headers: {
-              'User-Agent': 'RidePool/1.0 (Android; https://github.com/Rai-sul/CSE489_Project)',
-            },
-          }}
-          resizeMode="stretch"
-          onError={() => setTileLoadFailed(true)}
+          source={{ uri: `https://tile.openstreetmap.org/${level}/${tile.x}/${tile.y}.png` }}
           style={[styles.tile, { left: tile.left, top: tile.top }]}
+          resizeMode="stretch"
         />
       ))}
-
-      {visibleMarkers.map(marker => (
-        <View
-          key={marker.id}
-          testID={`map-marker-${marker.id}`}
-          accessibilityLabel={marker.type === 'pickup' ? 'Pickup location' : 'Destination'}
-          style={[
-            styles.marker,
-            marker.type === 'pickup' ? styles.pickupMarker : styles.destinationMarker,
-            markerPosition(marker, location, zoom, dimensions.width, dimensions.height),
-          ]}
-        >
-          <View style={styles.markerCenter} />
-        </View>
-      ))}
-
-      {tileLoadFailed && (
-        <View style={styles.errorBanner}>
-          <Text style={styles.errorText}>Map tiles could not be loaded.</Text>
-        </View>
-      )}
-
-      <Text style={styles.attribution}>© OpenStreetMap contributors</Text>
+      {visibleMarkers.map(marker => {
+        const point = toTile(marker, level);
+        const left = size.width / 2 + (point.x - centerTile.x) * TILE_SIZE;
+        const top = size.height / 2 + (point.y - centerTile.y) * TILE_SIZE;
+        return (
+          <View
+            key={marker.id}
+            testID={`map-marker-${marker.id}`}
+            style={[styles.marker, { left, top, backgroundColor: markerColor(marker) }]}
+          >
+            <Text style={styles.markerLabel}>{marker.label ?? ''}</Text>
+          </View>
+        );
+      })}
+      <View pointerEvents="none" style={styles.attribution}>
+        <Text style={styles.attributionText}>© OpenStreetMap contributors</Text>
+      </View>
+      <TouchableOpacity style={styles.openButton} onPress={openInOpenStreetMap}>
+        <Text style={styles.openButtonText}>Open in OpenStreetMap</Text>
+      </TouchableOpacity>
+      {children}
     </View>
   );
 }
@@ -174,6 +134,7 @@ const styles = StyleSheet.create({
     flex: 1,
     overflow: 'hidden',
     backgroundColor: '#e5e7eb',
+    position: 'relative',
   },
   tile: {
     position: 'absolute',
@@ -182,51 +143,48 @@ const styles = StyleSheet.create({
   },
   marker: {
     position: 'absolute',
-    width: 28,
-    height: 28,
-    borderRadius: 14,
+    zIndex: 2,
+    width: 26,
+    height: 26,
+    marginLeft: -13,
+    marginTop: -13,
+    borderRadius: 13,
+    borderWidth: 3,
+    borderColor: '#fff',
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 3,
-    borderColor: '#ffffff',
-    elevation: 5,
   },
-  pickupMarker: {
-    backgroundColor: '#2563eb',
-  },
-  destinationMarker: {
-    backgroundColor: '#ef4444',
-  },
-  markerCenter: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: '#ffffff',
+  markerLabel: {
+    color: '#fff',
+    fontSize: 10,
+    fontWeight: '700',
   },
   attribution: {
     position: 'absolute',
-    bottom: 8,
-    left: 8,
-    overflow: 'hidden',
-    borderRadius: 4,
-    backgroundColor: 'rgba(255, 255, 255, 0.9)',
+    bottom: 4,
+    left: 4,
+    backgroundColor: 'rgba(255,255,255,0.9)',
+    borderRadius: 3,
+    paddingHorizontal: 4,
+    paddingVertical: 2,
+  },
+  attributionText: {
     color: '#374151',
-    fontSize: 10,
-    paddingHorizontal: 6,
-    paddingVertical: 3,
+    fontSize: 9,
   },
-  errorBanner: {
+  openButton: {
     position: 'absolute',
-    top: 8,
-    left: 8,
     right: 8,
-    padding: 8,
-    borderRadius: 6,
-    backgroundColor: 'rgba(255, 255, 255, 0.92)',
+    bottom: 8,
+    backgroundColor: '#fff',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    elevation: 2,
   },
-  errorText: {
-    color: '#991b1b',
+  openButtonText: {
+    color: '#166534',
     fontSize: 12,
-    textAlign: 'center',
+    fontWeight: '600',
   },
 });

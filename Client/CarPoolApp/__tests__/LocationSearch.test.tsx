@@ -16,7 +16,7 @@ const suggestions = mapsService.suggestions as jest.Mock;
 const placeLocation = mapsService.placeLocation as jest.Mock;
 const lookupAddress = mapsService.lookupAddress as jest.Mock;
 
-const mirpur = { source: 'photon', placeId: 'photon:N:123:90.3687,23.8069', name: 'Mirpur 10', address: 'Dhaka, Bangladesh' };
+const mirpur = { source: 'photon', placeId: 'photon-N-123-p23806900-p90368700', name: 'Mirpur 10', address: 'Dhaka, Bangladesh' };
 
 function renderSearch(onSelectLocation = jest.fn(), type: 'pickup' | 'destination' = 'pickup') {
   const screen = render(
@@ -35,7 +35,6 @@ describe('LocationSearch', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     global.fetch = jest.fn();
-    process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY = 'fake-key-for-tests';
     suggestions.mockImplementation(async () => ({
       suggestions: [mirpur],
       limited: false,
@@ -44,20 +43,22 @@ describe('LocationSearch', () => {
   });
 
   afterEach(() => {
-    delete process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY;
-    // Every Google call goes through the server now.
+    // Geocoding goes through the server.
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
-  it('does not request search results until the rider enters a query', () => {
+  it('loads recent trips on open and waits for a query before searching', async () => {
     const { screen } = renderSearch();
 
-    expect(screen.getByText('Search for a place or use your current location')).toBeTruthy();
-    expect(suggestions).not.toHaveBeenCalled();
+    expect(screen.getByText('Start typing to search for a location')).toBeTruthy();
+    await waitFor(() => expect(suggestions).toHaveBeenCalledWith(''));
+    expect(suggestions).toHaveBeenCalledTimes(1);
+
+    fireEvent.changeText(screen.getByPlaceholderText('Search pickup location...'), 'm');
+    expect(suggestions).toHaveBeenCalledTimes(1);
 
     fireEvent.changeText(screen.getByPlaceholderText('Search pickup location...'), 'mi');
-    expect(screen.getByText('Enter at least 3 characters to search')).toBeTruthy();
-    expect(suggestions).not.toHaveBeenCalled();
+    await waitFor(() => expect(suggestions).toHaveBeenCalledWith('mi', undefined));
   });
 
   it("searches through the server and keeps a suggestion's own name when picked", async () => {
@@ -75,21 +76,15 @@ describe('LocationSearch', () => {
       latitude: 23.8069,
       longitude: 90.3687,
     }));
-    expect(placeLocation).toHaveBeenCalledWith('photon:N:123:90.3687,23.8069');
+    expect(placeLocation).toHaveBeenCalledWith('photon-N-123-p23806900-p90368700');
   });
 
-  it('shows a fixed-coordinate map and waits for destination confirmation', async () => {
+  it('selects a destination place with its resolved coordinates', async () => {
     const { screen, onSelectLocation } = renderSearch(jest.fn(), 'destination');
     fireEvent.changeText(screen.getByPlaceholderText('Search pickup location...'), 'mirpur');
     await waitFor(() => expect(screen.getByText('Mirpur 10')).toBeTruthy());
 
     fireEvent.press(screen.getByText('Mirpur 10'));
-
-    await waitFor(() => expect(screen.getByText('Confirm Mirpur 10')).toBeTruthy());
-    expect(screen.getByText('Confirm destination')).toBeTruthy();
-    expect(onSelectLocation).not.toHaveBeenCalled();
-
-    fireEvent.press(screen.getByText('Confirm destination'));
 
     await waitFor(() => expect(onSelectLocation).toHaveBeenCalledWith({
       name: 'Mirpur 10',
@@ -100,7 +95,10 @@ describe('LocationSearch', () => {
   });
 
   it('shows a search failure instead of reporting no matching locations', async () => {
-    suggestions.mockRejectedValueOnce(new Error('Network request failed'));
+    suggestions.mockImplementation(async (query: string) => {
+      if (query === 'mirpur') throw new Error('Network request failed');
+      return { suggestions: [], limited: false };
+    });
     const { screen } = renderSearch();
 
     fireEvent.changeText(screen.getByPlaceholderText('Search pickup location...'), 'mirpur');
@@ -138,5 +136,24 @@ describe('LocationSearch', () => {
       longitude: 90.4066,
     }));
     expect(lookupAddress).toHaveBeenCalledWith(23.7937, 90.4066);
+  });
+
+  it('keeps manual pickup search available when GPS cannot get a fix', async () => {
+    (ExpoLocation.requestForegroundPermissionsAsync as jest.Mock).mockResolvedValue({ status: 'granted' });
+    (ExpoLocation.getCurrentPositionAsync as jest.Mock).mockRejectedValue(
+      new Error('Current location is unavailable')
+    );
+    const { screen, onSelectLocation } = renderSearch();
+
+    fireEvent.press(screen.getByText('Use Current Location'));
+
+    await waitFor(() => {
+      expect(screen.getByText(
+        'Current location unavailable. Search for a place or turn on device location services.'
+      )).toBeTruthy();
+    });
+    expect(screen.getByPlaceholderText('Search pickup location...')).toBeTruthy();
+    expect(onSelectLocation).not.toHaveBeenCalled();
+    expect(lookupAddress).not.toHaveBeenCalled();
   });
 });

@@ -44,10 +44,14 @@ vi.mock('../../src/config/supabase', () => ({
 }));
 
 vi.mock('../../src/controllers/pool.controller', () => ({ poolController: stubController() }));
+vi.mock('../../src/controllers/payment.controller', () => ({ paymentController: stubController() }));
+vi.mock('../../src/controllers/wallet.controller', () => ({ walletController: stubController() }));
 vi.mock('../../src/controllers/auth.controller', () => ({ authController: stubController() }));
 
 import { applyRateLimits } from '../../src/middleware/rateLimiter';
 import poolRoutes from '../../src/routes/pool.routes';
+import paymentRoutes from '../../src/routes/payment.routes';
+import walletRoutes from '../../src/routes/wallet.routes';
 import authRoutes from '../../src/routes/auth.routes';
 
 let server: Server;
@@ -58,6 +62,8 @@ beforeAll(async () => {
   app.use(express.json());
   applyRateLimits(app);
   app.use('/api/pools', poolRoutes);
+  app.use('/api/payments', paymentRoutes);
+  app.use('/api/wallet', walletRoutes);
   app.use('/api/auth', authRoutes);
 
   server = await new Promise<Server>((resolve) => {
@@ -110,6 +116,37 @@ describe('pool search limit', () => {
     expect(await call('GET', SEARCH, { ip: '203.0.113.1', token: 'token-search-b' })).toBe(200);
     // Changing networks does not reset the first rider's count.
     expect(await call('GET', SEARCH, { ip: '198.51.100.1', token: 'token-search-a' })).toBe(429);
+  });
+});
+
+describe('money limit', () => {
+  it('allows 10 money actions a minute per user, shared across payments and wallet', async () => {
+    const userA = { ip: '203.0.113.2', token: 'token-money-a' };
+    const paths = ['/api/payments/process', '/api/wallet/topup', '/api/wallet/add-funds', '/api/wallet/withdraw', '/api/wallet/pay'];
+
+    const statuses: number[] = [];
+    for (const path of paths) {
+      statuses.push(await call('POST', path, userA), await call('POST', path, userA));
+    }
+    expect(statuses).toEqual([200, 200, 200, 200, 200, 200, 200, 200, 200, 200]);
+    expect(await call('POST', '/api/wallet/topup', userA)).toBe(429);
+
+    // Another user on the same IP still gets through.
+    expect(await call('POST', '/api/payments/process', { ip: '203.0.113.2', token: 'token-money-b' })).toBe(200);
+  });
+
+  it('does not count balance and history reads toward the money limit', async () => {
+    const user = { ip: '203.0.113.3', token: 'token-money-c' };
+
+    for (const path of ['/api/wallet/balance', '/api/wallet/transactions', '/api/wallet/check-balance', '/api/payments/history']) {
+      expect(await repeat(3, () => call('GET', path, user))).toEqual([200, 200, 200]);
+    }
+    // All 10 money actions are still available after those 12 reads.
+    expect(await repeat(11, () => call('POST', '/api/wallet/topup', user))).toEqual([
+      200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 429,
+    ]);
+    // Reads keep working once the money limit is used up.
+    expect(await call('GET', '/api/wallet/balance', user)).toBe(200);
   });
 });
 

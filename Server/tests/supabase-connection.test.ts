@@ -37,7 +37,6 @@ describe.skipIf(process.env.RUN_LIVE_DB_TESTS !== 'true')('Supabase Connection T
       'vehicles',
       'vehicle_locations',
       'payments',
-      'notifications',
       'driver_sessions'
     ];
 

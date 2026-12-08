@@ -10,7 +10,7 @@ import fixture from '../fixtures/osrm/dhaka-cases.json';
  * three wrong: it joined the first two and refused the third.
  */
 
-const rules = resolveRules(parseMatchingConfig({}), new Date('2026-09-27T12:00:00Z'), 'osrm-final').rules;
+const rules = resolveRules(parseMatchingConfig({})).rules;
 
 describe('Dhaka matching cases on recorded road tables', () => {
   it.each(fixture.cases.map((c) => [c.name, c.expect, c.table as LegTable] as const))(

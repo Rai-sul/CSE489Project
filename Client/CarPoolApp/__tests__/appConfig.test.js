@@ -2,9 +2,12 @@
 const makeConfig = require('../app.config.js');
 
 describe('Expo config', () => {
-  it('preserves the config without requiring Google Maps build credentials', () => {
+  it('keeps OpenStreetMap configuration independent of provider credentials', () => {
     const config = { name: 'CarPoolApp', plugins: ['@maplibre/maplibre-react-native'] };
 
-    expect(makeConfig({ config })).toBe(config);
+    expect(makeConfig({ config })).toMatchObject({
+      name: 'CarPoolApp',
+      plugins: ['@maplibre/maplibre-react-native', '@react-native-community/datetimepicker'],
+    });
   });
 });
