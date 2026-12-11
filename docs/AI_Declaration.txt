@@ -4,8 +4,8 @@
 
 Name: MD. Raisul Islam Mahi
 Student ID: 22301052
-Assignment: Project milestone 2
-Date: 05.12.2026
+Assignment: Final Project
+Date: 12.12.2026
 
 ------------------------------------------------------------
 1. AI TOOLS USED (check all that apply)
@@ -50,6 +50,8 @@ File: Server\src\utils\h3.utils.ts                         Section: H3 indexing 
 
 File: Server/src/services/poolMatching.service.ts          Section: Pool matching eligibility and ranking logic
 
+File: Server\src\controllers\messaging.controller.ts       Section: send and receive message
+
 ------------------------------------------------------------
 5. DECLARATION
 ------------------------------------------------------------
@@ -60,6 +62,6 @@ I declare that:
 - I take full responsibility for my submission
 
 Signature: Raisul
-Date: 05.12.2026
+Date: 12.12.2026
 
 ============================================================
